@@ -154,8 +154,23 @@ final class Controller: NSObject, NSMenuDelegate {
     render()
   }
 
+  /// Opens the plan signed in. If the sign-in link can't be fetched, opens it anyway.
   @objc func openPlan() {
-    if let url = URL(string: "\(base)/plan") { NSWorkspace.shared.open(url) }
+    let plain = URL(string: "\(base)/plan")
+    guard var request = request("POST"), let url = URL(string: "\(base)/api/plan/sign-in") else {
+      if let plain { NSWorkspace.shared.open(plain) }
+      return
+    }
+    request.url = url
+    URLSession.shared.dataTask(with: request) { data, response, _ in
+      struct SignIn: Decodable { let url: String }
+      let link = (response as? HTTPURLResponse)?.statusCode == 200
+        ? data.flatMap { try? JSONDecoder().decode(SignIn.self, from: $0) }.flatMap { URL(string: $0.url) }
+        : nil
+      DispatchQueue.main.async {
+        if let target = link ?? plain { NSWorkspace.shared.open(target) }
+      }
+    }.resume()
   }
 
   @objc func openToday() {

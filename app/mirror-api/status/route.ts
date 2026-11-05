@@ -1,6 +1,7 @@
 import {
   captureFreshnessForMirror,
   captureHealthForMirror,
+  mirrorLatestId,
   readLatestMirror,
   readMirror,
 } from "@/lib/mirror";
@@ -16,7 +17,7 @@ export async function GET() {
   const captureHealth = captureHealthForMirror(snapshot);
   const captureFreshness = captureFreshnessForMirror(snapshot);
   return Response.json({
-    latestId: captureHealth.lastImageId,
+    latestId: mirrorLatestId(snapshot),
     capturedAt: captureHealth.lastImageAt,
     publishedAt: snapshot.publishedAt,
     captureHealth,

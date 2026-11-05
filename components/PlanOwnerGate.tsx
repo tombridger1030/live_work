@@ -19,7 +19,12 @@ export function PlanOwnerGate() {
   return (
     <main className="mx-auto max-w-md px-5 py-16">
       <h1 className="mb-4 text-xl font-medium">This page is private</h1>
-      <LedgerOwnerAccess onAuthenticate={authenticate} />
+      <LedgerOwnerAccess
+        onAuthenticate={authenticate}
+        title="Sign in once on this device."
+        detail="It stays signed in for a year. On your Mac, Open plan in the menu bar signs you in without this."
+        action="Sign in"
+      />
     </main>
   );
 }

@@ -2,7 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { GET, POST } from "@/app/api/plan/route";
-import { createOwnerSessionToken, isOwnerReadAuthorized, OWNER_SESSION_COOKIE } from "@/lib/auth";
+import { GET as signInGet, POST as signInPost } from "@/app/api/plan/sign-in/route";
+import { createOwnerSessionToken, createSignInCode, isOwnerReadAuthorized, isSignInCodeValid, OWNER_SESSION_COOKIE } from "@/lib/auth";
+import { mirrorLatestId } from "@/lib/mirror";
+import { shouldReloadForLatestSnapshot } from "@/lib/return-refresh";
 import { middleware } from "@/middleware";
 import { NextRequest } from "next/server";
 import { localDayKey, shiftDay } from "@/lib/time";
@@ -132,7 +135,7 @@ describe("the menu bar app", () => {
   });
 
   test("an action queued offline keeps the time it really happened", async () => {
-    const at = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const at = new Date(Date.now() - 5000).toISOString(); // Seconds, not minutes: stays on the same day near midnight.
     const response = await appPost({ op: "start", blockId: "first", at });
     const { doc } = (await response.json()) as { doc: { run: { startedAt: string } } };
     expect(doc.run.startedAt).toBe(at);
@@ -145,4 +148,54 @@ describe("the menu bar app", () => {
     expect((await appPost({ op: "stop", at: old })).status).toBe(400);
     expect((await appPost({ op: "stop", at: "soon" })).status).toBe(400);
   });
+});
+
+describe("signing in from the Mac", () => {
+  const post = (headers: Record<string, string>) => signInPost(new Request("https://example.test/api/plan/sign-in", { method: "POST", headers }));
+  const open = (code: string) => signInGet(new Request(`https://example.test/api/plan/sign-in?code=${encodeURIComponent(code)}`));
+
+  test("only the app's token can ask for a link, and the link never holds a secret", async () => {
+    expect((await post({})).status).toBe(401);
+    expect((await post({ authorization: `Bearer ${SECRET}` })).status).toBe(401);
+    const response = await post({ authorization: `Bearer ${APP_TOKEN}` });
+    expect(response.status).toBe(200);
+    const { url } = (await response.json()) as { url: string };
+    expect(url).not.toContain(SECRET);
+    expect(url).not.toContain(APP_TOKEN);
+  });
+
+  test("a good code signs in for a year and lands on the plan", async () => {
+    const response = await open(createSignInCode(SECRET));
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("https://example.test/plan");
+    const cookie = response.headers.get("set-cookie") ?? "";
+    expect(cookie).toContain(`${OWNER_SESSION_COOKIE}=`);
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain(`Max-Age=${60 * 60 * 24 * 365}`);
+  });
+
+  test("an old, forged or session-shaped code signs nobody in", async () => {
+    const stale = createSignInCode(SECRET, Date.now() - 61_000);
+    for (const code of [stale, "123.abc", "", createOwnerSessionToken(SECRET), createSignInCode("other-secret")]) {
+      const response = await open(code);
+      expect(response.status).toBe(303);
+      expect(response.headers.get("set-cookie")).toBeNull();
+    }
+    expect(isSignInCodeValid(createSignInCode(SECRET), SECRET)).toBe(true);
+  });
+
+  test("a sign-in code can't be used as a session cookie", () => {
+    const request = new Request("https://example.test/plan", { headers: { cookie: `${OWNER_SESSION_COOKIE}=${createSignInCode(SECRET)}` } });
+    expect(isOwnerReadAuthorized(request, SECRET)).toBe(false);
+  });
+});
+
+test("the dashboard doesn't reload forever while the owner is away", () => {
+  // Newest check-in has no photo, so the last photo is an older frame. The page
+  // renders the newest check-in; status must name that same one.
+  const snapshot = {
+    data: { latest: { id: "away-check-in" } },
+    captureHealth: { lastImageId: "older-photo" },
+  } as unknown as Parameters<typeof mirrorLatestId>[0];
+  expect(shouldReloadForLatestSnapshot("away-check-in", mirrorLatestId(snapshot))).toBe(false);
 });

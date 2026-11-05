@@ -75,6 +75,16 @@ export function captureFreshnessForMirror(
  * Same signal `next.config.ts` uses to decide whether to redirect, so the two
  * cannot disagree about which side of the mirror they are on.
  */
+/**
+ * The id the dashboard compares with what it rendered, reloading when they differ.
+ * It must be the newest check-in the page shows, photo or not. The last photo's id
+ * would differ whenever the newest check-in has no photo, which is every time the
+ * owner is away, and the page would then reload forever.
+ */
+export function mirrorLatestId(snapshot: MirrorSnapshot): string | null {
+  return snapshot.data.latest?.id ?? null;
+}
+
 export function isMirrorHost(): boolean {
   return Boolean(process.env.VERCEL);
 }
@@ -239,7 +249,7 @@ export async function readMirror(day?: string, now = new Date(), io = archiveIO)
     const today = localDayKey(now);
     const requestedDay = day ?? today;
     if (!archiveIncludes(requestedDay, now)) return null;
-    // useCache: false — a mirror that serves a cached copy of a copy would show
+    // useCache: false, because a mirror that serves a cached copy of a copy would show
     // an hours-old page with a fresh-looking timestamp.
     const result = await io.read(archivePath(requestedDay)) ?? await io.read(MIRROR_PATHNAME);
     if (!result) {

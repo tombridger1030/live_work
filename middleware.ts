@@ -9,7 +9,7 @@ export function middleware(request: NextRequest) {
     url.pathname = "/mirror-api/status";
     return NextResponse.rewrite(url);
   }
-  if (["/api/ledger", "/api/ledger/session", "/api/feedback", "/api/critical", "/api/plan"].includes(pathname)) {
+  if (["/api/ledger", "/api/ledger/session", "/api/feedback", "/api/critical", "/api/plan", "/api/plan/sign-in"].includes(pathname)) {
     return NextResponse.next();
   }
   return NextResponse.json({ error: "This operation is available only on the capture server." }, { status: 503 });
