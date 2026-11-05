@@ -10,6 +10,7 @@ import { localDayKey, shiftDay } from "@/lib/time";
 // The repository and the public site are open, and this route carries the owner's
 // private plan. These guard the boundary, not the plan's rules (tests/plan.test.ts).
 const SECRET = "plan-route-test-secret";
+const APP_TOKEN = "plan-route-test-app-token";
 const today = localDayKey(new Date());
 const block = (over = {}) => ({ id: "b1", day: today, start: 540, end: 600, title: "Private title", kind: "work", timer: true, ...over });
 const cookie = () => `${OWNER_SESSION_COOKIE}=${createOwnerSessionToken(SECRET)}`;
@@ -22,10 +23,12 @@ const dataDir = `${tmpdir()}/plan-route-${crypto.randomUUID()}`;
 
 beforeAll(() => {
   process.env.OWNER_SECRET = SECRET;
+  process.env.TALLY_APP_TOKEN = APP_TOKEN;
   process.env.WORK_LIVE_DATA_DIR = dataDir;
 });
 afterAll(async () => {
   delete process.env.OWNER_SECRET;
+  delete process.env.TALLY_APP_TOKEN;
   delete process.env.WORK_LIVE_DATA_DIR;
   await rm(dataDir, { recursive: true, force: true });
 });
@@ -94,7 +97,7 @@ test("the deployed site lets plan saves reach the route", () => {
 
 
 describe("the menu bar app", () => {
-  const bearer = { authorization: `Bearer ${SECRET}` };
+  const bearer = { authorization: `Bearer ${APP_TOKEN}` };
   // No Origin header: a native app isn't a browser, and the secret is its proof.
   const appPost = (body: unknown, headers: Record<string, string> = bearer) =>
     POST(new Request("https://example.test/api/plan", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }));
@@ -105,6 +108,11 @@ describe("the menu bar app", () => {
     expect(response.status).toBe(401);
     expect(await response.text()).not.toContain("Private title");
     expect((await appGet({ authorization: "Bearer wrong" })).status).toBe(401);
+  });
+
+  test("the owner secret is not the app's token, so it can't be used here", async () => {
+    expect((await appGet({ authorization: `Bearer ${SECRET}` })).status).toBe(401);
+    expect((await appPost({ op: "stop" }, { authorization: `Bearer ${SECRET}` })).status).toBe(401);
   });
 
   test("a wrong secret can't save", async () => {

@@ -42,16 +42,12 @@ let dayFormatter: DateFormatter = {
   return formatter
 }()
 
-func ownerSecret() -> String? {
-  let path = environment["TALLY_ENV_FILE"] ?? home.appendingPathComponent(".config/work-live/env").path
-  guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-  for line in text.split(separator: "\n") {
-    let trimmed = line.replacingOccurrences(of: "export ", with: "")
-    if trimmed.hasPrefix("OWNER_SECRET=") {
-      return trimmed.dropFirst("OWNER_SECRET=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-    }
-  }
-  return nil
+/// The token for the plan API, in the Mac's private config. Never logged or copied.
+func appToken() -> String? {
+  let path = ProcessInfo.processInfo.environment["TALLY_TOKEN_FILE"]
+    ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/work-live/app-token").path
+  let token = (try? String(contentsOfFile: path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+  return token?.isEmpty == false ? token : nil
 }
 
 struct CheckIn: Decodable { let minute: Int; let present: Bool }
@@ -64,9 +60,9 @@ func checkIns(day: String) -> [CheckIn]? {
     return (try? JSONDecoder().decode(Presence.self, from: data))?.frames
   }
   let base = environment["TALLY_BASE_URL"] ?? "https://tally-focus.vercel.app"
-  guard let secret = ownerSecret(), let url = URL(string: "\(base)/api/plan?presence=\(day)") else { return nil }
+  guard let token = appToken(), let url = URL(string: "\(base)/api/plan?presence=\(day)") else { return nil }
   var request = URLRequest(url: url, timeoutInterval: 30)
-  request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+  request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
   let done = DispatchSemaphore(value: 0)
   var result: [CheckIn]?
   URLSession.shared.dataTask(with: request) { data, response, _ in

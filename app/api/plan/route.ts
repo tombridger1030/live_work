@@ -17,12 +17,18 @@ import { appTimeZone, isValidDayKey, localDayKey } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * The menu bar app and film maker's token. Separate from the owner secret on purpose:
+ * it opens only this route, so a leak from the Mac exposes the plan and nothing else.
+ */
+const APP_TOKEN_ENV = "TALLY_APP_TOKEN";
+
 /** How old a queued menu bar action may be: a Mac offline this long has stale ideas about the plan. */
 const MAX_QUEUED_ACTION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * When a change happened. The server's clock decides, because a browser's can't be
- * trusted. The one exception is the Mac menu bar app, which holds the owner secret
+ * trusted. The one exception is the Mac menu bar app, which holds its own token
  * and may report the real time of an action it queued while offline. Returns null
  * for a reported time that is invalid, in the future or too old.
  */
@@ -48,10 +54,9 @@ function changeTime(body: unknown, trusted: boolean, now: Date): Date | null {
  * instead, for the timelapse to drop away time; 404 if the day has none.
  */
 export async function GET(request: Request): Promise<Response> {
-  const secret = getOptionalEnv("OWNER_SECRET");
   if (
-    !isBearerAuthorized(request, secret) &&
-    !isOwnerReadAuthorized(request, secret)
+    !isBearerAuthorized(request, getOptionalEnv(APP_TOKEN_ENV)) &&
+    !isOwnerReadAuthorized(request, getOptionalEnv("OWNER_SECRET"))
   ) {
     return jsonError("Unauthorized", 401);
   }
@@ -101,14 +106,13 @@ export async function GET(request: Request): Promise<Response> {
  * Applies one change to the owner's plan and returns the saved document.
  *
  * Owner only, checked before the body is read: a browser session from this origin,
- * or the owner secret as a bearer token. Responses: 200 saved, 400 malformed, 401
+ * or the Mac apps' token as a bearer token. Responses: 200 saved, 400 malformed, 401
  * not the owner, 409 refused by a plan rule (the message is safe to show), 503
  * storage failed and nothing was saved.
  */
 export async function POST(request: Request): Promise<Response> {
-  const secret = getOptionalEnv("OWNER_SECRET");
-  const bearer = isBearerAuthorized(request, secret);
-  if (!bearer && !isOwnerMutationAuthorized(request, secret)) {
+  const bearer = isBearerAuthorized(request, getOptionalEnv(APP_TOKEN_ENV));
+  if (!bearer && !isOwnerMutationAuthorized(request, getOptionalEnv("OWNER_SECRET"))) {
     return jsonError("Unauthorized", 401);
   }
   let change: PlanChange;

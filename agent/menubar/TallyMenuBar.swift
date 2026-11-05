@@ -59,17 +59,12 @@ func clock(_ seconds: Int) -> String {
     : String(format: "%d:%02d", whole / 60, whole % 60)
 }
 
-/// The owner secret, read from the Mac's private config. Never logged, never stored elsewhere.
-func ownerSecret() -> String? {
-  let path = ProcessInfo.processInfo.environment["TALLY_ENV_FILE"]
-    ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/work-live/env").path
-  guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-  for line in text.split(separator: "\n") {
-    let trimmed = line.replacingOccurrences(of: "export ", with: "")
-    guard trimmed.hasPrefix("OWNER_SECRET=") else { continue }
-    return trimmed.dropFirst("OWNER_SECRET=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-  }
-  return nil
+/// The token for the plan API, in the Mac's private config. Never logged or copied.
+func appToken() -> String? {
+  let path = ProcessInfo.processInfo.environment["TALLY_TOKEN_FILE"]
+    ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/work-live/app-token").path
+  let token = (try? String(contentsOfFile: path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+  return token?.isEmpty == false ? token : nil
 }
 
 final class Controller: NSObject, NSMenuDelegate {
@@ -228,10 +223,10 @@ final class Controller: NSObject, NSMenuDelegate {
   // MARK: Network
 
   private func request(_ method: String, body: Data? = nil) -> URLRequest? {
-    guard let secret = ownerSecret(), let url = URL(string: "\(base)/api/plan") else { return nil }
+    guard let token = appToken(), let url = URL(string: "\(base)/api/plan") else { return nil }
     var request = URLRequest(url: url, timeoutInterval: 15)
     request.httpMethod = method
-    request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = body
     return request
@@ -298,7 +293,7 @@ final class Controller: NSObject, NSMenuDelegate {
   }
 
   private func title() -> (text: String, over: Bool) {
-    if !signedIn || ownerSecret() == nil { return ("Tally: sign-in needed", true) }
+    if !signedIn || appToken() == nil { return ("Tally: sign-in needed", true) }
     if let started = breakStartedAt { return ("Break  \(clock(Int(Date().timeIntervalSince(started))))", false) }
     if let block = runningBlock {
       guard let deadline = block.deadlineSeconds else { return ("\(short(block.title))  \(clock(workedSeconds()))", false) }
