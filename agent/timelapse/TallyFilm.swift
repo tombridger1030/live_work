@@ -81,6 +81,8 @@ func minuteOfDay(_ date: Date) -> Int {
   return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
 }
 
+let everyMinutePresent = stride(from: 0, to: 24 * 60, by: checkInSpanMinutes).map { CheckIn(minute: $0, present: true) }
+
 /// Frames taken while a recent check-in says someone was at the desk.
 func keptFrames(day: String, checkIns: [CheckIn]) -> [(url: URL, date: Date)] {
   let folder = framesRoot.appendingPathComponent(day)
@@ -135,7 +137,10 @@ func pixelBuffer(pool: CVPixelBufferPool, image: CGImage, clock: String, hours: 
 /// Writes one day's film over any earlier one. Returns false with nothing to film.
 func buildDay(_ day: String) -> Bool {
   guard let readings = checkIns(day: day) else { fail("couldn't read check-ins for \(day); try again later") }
-  let frames = keptFrames(day: day, checkIns: readings)
+  var frames = keptFrames(day: day, checkIns: readings)
+  // No check-in vouching for any frame means the check-ins failed, not that the owner
+  // pressed Start and sat elsewhere all day. A film with some away time beats no film.
+  if frames.isEmpty { frames = keptFrames(day: day, checkIns: everyMinutePresent) }
   guard !frames.isEmpty else { return false }
   try? FileManager.default.createDirectory(at: daysFolder, withIntermediateDirectories: true)
   let target = daysFolder.appendingPathComponent("\(day).mp4")

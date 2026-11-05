@@ -13,6 +13,7 @@ export const PLAN_SNAP_MINUTES = 15;
 const DEFAULT_WAKE_TO_DESK_MINUTES = 60;
 const MAX_TITLE_LENGTH = 120;
 const MAX_ACTUALS_PER_DAY = 200;
+const MAX_VOICE_NOTES_PER_DAY = 10;
 
 /** `drift` exists only in what happened: nobody plans to drift. */
 export type BlockKind = "work" | "away" | "drift";
@@ -31,6 +32,21 @@ export type PlanBlock = {
 export type TimerRun = { blockId: string; startedAt: string };
 export type FinishedRun = { startedAt: string; stoppedAt: string };
 
+/** A block drafted from a voice note, with what the owner said before the deadline cut. */
+export type VoiceProposal = { block: PlanBlock; saidMinutes: number };
+
+/** One evening's voice note. Kept as context for later drafts. */
+export type VoiceReview = {
+  day: string;
+  at: string;
+  transcript: string;
+  wentWrong: string;
+  changesTomorrow: string;
+  proposals: VoiceProposal[];
+  /** True once its proposals are on the calendar, so they can't be added twice. */
+  applied: boolean;
+};
+
 export type TimelapseAction = "start" | "stop" | "confirm";
 
 /** The day's recording switch. Only ever one; a new day's Start replaces it. */
@@ -44,6 +60,9 @@ export type PlanDoc = {
   finished: Record<string, FinishedRun>;
   wakeToDeskMinutes: number;
   timelapse: TimelapseRun | null;
+  reviews: Record<string, VoiceReview>;
+  /** Paid model calls for voice notes, per day, to cap the cost. */
+  voiceUse: { day: string; count: number } | null;
 };
 
 export type PlanChange =
@@ -52,13 +71,16 @@ export type PlanChange =
   | { op: "setActuals"; day: string; blocks: PlanBlock[] }
   | { op: "start"; blockId: string }
   | { op: "stop" }
-  | { op: "timelapse"; action: TimelapseAction };
+  | { op: "timelapse"; action: TimelapseAction }
+  | { op: "countVoice" }
+  | { op: "saveReview"; review: VoiceReview }
+  | { op: "applyReview"; day: string };
 
 /** A well-formed change the plan's rules refuse. Its message is safe to show the owner. */
 export class PlanRuleError extends Error {}
 
 export function emptyPlanDoc(): PlanDoc {
-  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES, timelapse: null };
+  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES, timelapse: null, reviews: {}, voiceUse: null };
 }
 
 function isDayKey(value: unknown): value is string {
@@ -109,6 +131,9 @@ export function parsePlanChange(value: unknown): PlanChange {
       return { op: "start", blockId: value.blockId };
     case "stop":
       return { op: "stop" };
+    case "applyReview":
+      if (!isDayKey(value.day)) throw new TypeError("day is invalid");
+      return { op: "applyReview", day: value.day };
     default:
       throw new TypeError("unknown change");
   }
@@ -140,6 +165,8 @@ export function parsePlanDoc(value: unknown): PlanDoc {
     wakeToDeskMinutes,
     // Absent on documents saved before the timelapse switch existed.
     timelapse: isRecord(value.timelapse) ? (value.timelapse as TimelapseRun) : null,
+    reviews: isRecord(value.reviews) ? (value.reviews as PlanDoc["reviews"]) : {},
+    voiceUse: isRecord(value.voiceUse) ? (value.voiceUse as PlanDoc["voiceUse"]) : null,
   };
 }
 
@@ -204,6 +231,25 @@ export function applyPlanChange(doc: PlanDoc, change: PlanChange, today: string,
       return finishRun(doc, nowIso);
     case "timelapse":
       return { ...doc, timelapse: nextTimelapse(doc.timelapse, change.action, today, nowIso) };
+    case "countVoice": {
+      const used = doc.voiceUse?.day === today ? doc.voiceUse.count : 0;
+      if (used >= MAX_VOICE_NOTES_PER_DAY) throw new PlanRuleError("That's enough voice notes for today. Try again tomorrow.");
+      return { ...doc, voiceUse: { day: today, count: used + 1 } };
+    }
+    case "saveReview":
+      return { ...doc, reviews: { ...doc.reviews, [change.review.day]: change.review } };
+    case "applyReview": {
+      const review = doc.reviews[change.day];
+      if (!review) throw new PlanRuleError("That voice note is gone.");
+      if (review.applied) return doc;
+      const drafted = review.proposals.map((proposal) => proposal.block);
+      if (drafted.some((block) => block.day < today)) throw new PlanRuleError("Past days are locked.");
+      return {
+        ...doc,
+        blocks: [...doc.blocks, ...drafted],
+        reviews: { ...doc.reviews, [change.day]: { ...review, applied: true } },
+      };
+    }
   }
 }
 

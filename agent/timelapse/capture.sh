@@ -38,10 +38,25 @@ read_switch() {
   esac
 }
 
+notify() {
+  /usr/bin/osascript -e "display notification \"$1\" with title \"Tally timelapse\"" >/dev/null 2>&1
+}
+
 make_film() {
   local out
-  out="$("$FILM" export today 16:9 2>/dev/null)" && /usr/bin/open "$out"
-  "$FILM" export today 9:16 >/dev/null 2>&1
+  if out="$("$FILM" export today 16:9 2>/dev/null)" && [ "$out" != "" ]; then
+    /usr/bin/open "$out"
+    "$FILM" export today 9:16 >/dev/null 2>&1
+  else
+    notify "No film today: no frames were taken. Is your camera plugged in?"
+  fi
+}
+
+# imagesnap quietly falls back to another camera when the named one is missing, which
+# would film from the wrong place. Without the owner's camera, take nothing and never
+# confirm, so the button keeps saying it's waiting.
+camera_connected() {
+  /opt/homebrew/bin/imagesnap -l 2>/dev/null | /usr/bin/grep -qF "$CAMERA"
 }
 
 running=0
@@ -70,7 +85,7 @@ while true; do
   folder="$ROOT/$(/bin/date +%F)"
   /bin/mkdir -p "$folder"
   # alarm kills a wedged camera so one stuck grab can't stop every later frame.
-  if /usr/bin/perl -e 'alarm shift; exec @ARGV' 8 /opt/homebrew/bin/imagesnap -q ${CAMERA:+-d "$CAMERA"} -w 1 "$folder/$started.jpg" >/dev/null 2>&1; then
+  if camera_connected && /usr/bin/perl -e 'alarm shift; exec @ARGV' 8 /opt/homebrew/bin/imagesnap -q -d "$CAMERA" -w 1 "$folder/$started.jpg" >/dev/null 2>&1; then
     if (( !confirmed )); then
       call -X POST -H 'content-type: application/json' -d '{"action":"confirm"}' "$BASE/api/plan/timelapse" >/dev/null && confirmed=1
     fi

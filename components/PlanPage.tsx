@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PlanCalendar, type CalendarColumn, type StaticBlock } from "@/components/PlanCalendar";
 import { PlanOwnerGate } from "@/components/PlanOwnerGate";
+import { VoiceNote } from "@/components/VoiceNote";
 import { Button } from "@/components/ui/button";
 import {
   applyPlanChange, dayLandingHours, formatClock, nextBlock, PLAN_SNAP_MINUTES, wakeTime, weekDays,
@@ -233,6 +234,7 @@ export function PlanPage({ data, initialView }: { data: PlanPageData; initialVie
           onDelete={(block) => send({ op: "delete", id: block.id })}
         />
       ) : (
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
         <PlanCalendar
           key={reviewDay}
           columns={eveningColumns}
@@ -246,6 +248,15 @@ export function PlanPage({ data, initialView }: { data: PlanPageData; initialVie
           }}
           onDelete={(block) => saveActuals(actualBlocks.filter((candidate) => candidate.id !== block.id))}
         />
+        <VoiceNote
+          review={doc.reviews[reviewDay] ?? null}
+          onSaved={(saved) => {
+            confirmed.current = saved;
+            setDoc(saved);
+          }}
+          onSetTomorrow={(day) => send({ op: "applyReview", day })}
+        />
+        </div>
       )}
 
       <p className="mt-3 text-xs text-zinc-500">

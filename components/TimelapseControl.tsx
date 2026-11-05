@@ -90,7 +90,7 @@ export function TimelapseControl() {
             />
             {status.confirmed && status.startedMinutes !== null
               ? `Recording since ${formatClock(status.startedMinutes)}`
-              : "Waiting for your Mac"}
+              : "Waiting for your Mac and camera"}
           </span>
           <Button
             size="sm"
