@@ -7,9 +7,10 @@ import { PlanCalendar, type CalendarColumn, type StaticBlock } from "@/component
 import { PlanOwnerGate } from "@/components/PlanOwnerGate";
 import { Button } from "@/components/ui/button";
 import {
-  applyPlanChange, dayLandingHours, formatClock, nextBlock, PLAN_SNAP_MINUTES, WEEK_HOURS_GOAL, wakeTime, weekDays,
+  applyPlanChange, dayLandingHours, formatClock, nextBlock, PLAN_SNAP_MINUTES, wakeTime, weekDays,
   type PlanBlock, type PlanChange, type PlanDoc,
 } from "@/lib/plan";
+import { WEEKLY_HOURS_TARGET } from "@/lib/ledger";
 import { assembleActuals, loggedSittings } from "@/lib/plan-actuals";
 import type { PlanPageData } from "@/lib/plan-server";
 import { shiftDay } from "@/lib/time";
@@ -155,7 +156,7 @@ export function PlanPage({ data, initialView }: { data: PlanPageData; initialVie
       <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
-            <span className="font-mono tabular-nums">{hoursLabel(landing)}</span> of {WEEK_HOURS_GOAL} h this week
+            <span className="font-mono tabular-nums">{hoursLabel(landing)}</span> of {WEEKLY_HOURS_TARGET} h this week
           </h1>
           <div className="mt-1 flex items-center gap-1 text-sm text-zinc-400">
             <Link aria-label="Previous week" href={`/plan?week=${shiftDay(weekStart, -7)}`} className="rounded p-1 hover:bg-white/10 hover:text-zinc-100"><ChevronLeft className="size-4" /></Link>

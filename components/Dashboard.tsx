@@ -14,10 +14,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Headphones,
-  HeadphoneOff,
-  HelpCircle,
-  Star,
   TriangleAlert,
   User,
   UserX,
@@ -65,7 +61,7 @@ import {
 import { trend, type Delta } from "@/lib/delta";
 import type { AvailableChartColorsKeys } from "@/lib/chartUtils";
 // recharts is heavy (~100 kB) and the chart sits below the fold, so load it lazily
-// as its own client chunk — it stays out of the dashboard route's first-load JS.
+// as its own client chunk, so it stays out of the dashboard route's first-load JS.
 const BarChart = dynamic(
   () => import("@/components/charts/BarChart").then((mod) => mod.BarChart),
   {
@@ -114,7 +110,7 @@ function hourClock(hour: number): string {
 }
 
 // The calendar widget works in browser-local Dates; day keys are the app's
-// YYYY-MM-DD strings. Bridge by (de)composing calendar-date PARTS — never
+// YYYY-MM-DD strings. Bridge by (de)composing calendar-date PARTS, never
 // Date.toISOString(), whose UTC shift would move late-evening picks a day.
 function parseDayKey(day: string): Date {
   const [year, month, dayOfMonth] = day.split("-").map(Number);
@@ -158,15 +154,7 @@ function stripOffset(direction: FrameStripDirection, distance: number): number {
   return direction * distance;
 }
 
-function pctText(value: number): string {
-  return `${Math.round(value)}%`;
-}
-
 function editableSignalsFor(snapshot: SnapshotRow): EditableSignal[] {
-  // A frame no model examined must not read as "No headphones" — that is the
-  // assertion this whole change exists to stop making. The chip stays clickable so
-  // Tom can supply the truth; it just no longer claims an answer nobody has.
-  const unseen = snapshot.visionRead === "unknown";
   return [
     {
       field: "present",
@@ -175,14 +163,6 @@ function editableSignalsFor(snapshot: SnapshotRow): EditableSignal[] {
       offLabel: "Away",
       onIcon: User,
       offIcon: UserX,
-    },
-    {
-      field: "headphones",
-      on: snapshot.headphones,
-      onLabel: "Headphones",
-      offLabel: unseen ? "Headphones not checked" : "No headphones",
-      onIcon: Headphones,
-      offIcon: unseen ? HelpCircle : HeadphoneOff,
     },
   ];
 }
@@ -212,31 +192,6 @@ function todayMetrics(
       suffix: "%",
       ...trend(today.avgScore, previous?.avgScore ?? null, 0, deltaNote, "%"),
     },
-    {
-      label: "Headphones",
-      value: today.headphonesPct,
-      decimals: 0,
-      suffix: "%",
-      ...trend(
-        today.headphonesPct,
-        previous?.headphonesPct ?? null,
-        0,
-        deltaNote,
-        "%",
-      ),
-    },
-    {
-      label: "Critical hours",
-      value: today.criticalHours,
-      decimals: 0,
-      suffix: "h",
-      ...trend(
-        today.criticalHours,
-        previous?.criticalHours ?? null,
-        0,
-        deltaNote,
-      ),
-    },
   ];
 }
 
@@ -261,34 +216,7 @@ function averageMetrics(
       suffix: "%",
       ...trend(last7.avgScore, baseline?.avgScore ?? null, 0, note, "%"),
     },
-    {
-      label: "Headphones",
-      value: last7.headphonesPct,
-      decimals: 0,
-      suffix: "%",
-      ...trend(
-        last7.headphonesPct,
-        baseline?.headphonesPct ?? null,
-        0,
-        note,
-        "%",
-      ),
-    },
-    {
-      label: "Critical hours",
-      value: last7.criticalHours,
-      decimals: 1,
-      suffix: "h",
-      ...trend(last7.criticalHours, baseline?.criticalHours ?? null, 1, note),
-    },
   ];
-}
-
-function criticalLabel(armed: boolean, critical: boolean): string {
-  if (armed) {
-    return critical ? "Remove critical hour" : "Confirm critical hour";
-  }
-  return critical ? "Critical hour" : "Mark critical hour";
 }
 
 // Trailing affordance shown only once a tag is armed: a confirm check. Writes are
@@ -311,7 +239,7 @@ export function Dashboard({
   const prefersReducedMotion = useReducedMotion() ?? false;
   const [hydrated, setHydrated] = useState(false);
   // Reduced motion only takes effect AFTER hydration so the first client render
-  // matches the server's (which can't read the media query) — no React #418.
+  // matches the server's (which can't read the media query): no React #418.
   const reduceMotion = hydrated && prefersReducedMotion;
   useRefreshOnReturn();
   const [tab, setTab] = useState<Tab>("today");
@@ -326,7 +254,6 @@ export function Dashboard({
   const [armed, setArmed] = useState<Armed | null>(null);
   const [frameStripDirection, setFrameStripDirection] =
     useState<FrameStripDirection>(0);
-  const [criticalArmed, setCriticalArmed] = useState(false);
   const [dayPickerOpen, setDayPickerOpen] = useState(false);
   // Optimistic overlays: a confirmed correction applies locally at once while the
   // write + reconcile run in the background, so a tap never blocks on the server
@@ -340,11 +267,6 @@ export function Dashboard({
   const [ownerSecretDraft, setOwnerSecretDraft] = useState("");
   const [ownerAuthState, setOwnerAuthState] = useState<OwnerAuthState>("idle");
   const [ownerSessionRequired, setOwnerSessionRequired] = useState(false);
-  const [criticalPatch, setCriticalPatch] = useState<{
-    day: string;
-    hour: number;
-    critical: boolean;
-  } | null>(null);
   const tagsRef = useRef<HTMLDivElement | null>(null);
   const topPanelRef = useRef<HTMLDivElement | null>(null);
   const frameStripViewportRef = useRef<HTMLDivElement | null>(null);
@@ -420,17 +342,13 @@ export function Dashboard({
     setFrameStripStart(0);
     setFrameStripDirection(0);
     setArmed(null);
-    setCriticalArmed(false);
     setSignalPatch(null);
-    setCriticalPatch(null);
     setWriteError(null);
   }, [data.viewDay, data.defaultHour, liveSnapshotId]);
 
   useEffect(() => {
     setArmed(null);
-    setCriticalArmed(false);
     setSignalPatch(null);
-    setCriticalPatch(null);
     setWriteError(null);
   }, [selectedHour]);
 
@@ -475,7 +393,7 @@ export function Dashboard({
         // Already showing the server's latest snapshot. Do nothing; polling is
         // only here to detect a newer snapshot, not to churn the RSC tree.
       } catch {
-        // Network error — skip this check, the next focus/poll will retry.
+        // Network error: skip this check, the next focus/poll will retry.
       } finally {
         checking = false;
       }
@@ -598,8 +516,6 @@ export function Dashboard({
       hour: number;
       label: string;
       score: number;
-      critical: boolean;
-      incomplete: boolean;
     }> = [];
     for (let hour = 0; hour < 24; hour += 1) {
       if (isQuietHour(hour)) continue;
@@ -608,19 +524,10 @@ export function Dashboard({
         hour,
         label: hourTick(hour),
         score: checkin?.avgScore ?? 0,
-        critical: checkin?.critical ?? false,
-        // Some frames this hour were never examined, so the bar understates it
-        // until Tom supplies the missing answer.
-        incomplete: (checkin?.unknownFrames ?? 0) > 0,
       });
     }
     return rows;
   }, [data.hourly]);
-
-  const incompleteHours = useMemo(
-    () => chartData.filter((row) => row.incomplete).length,
-    [chartData],
-  );
 
   const liveFrameId =
     data.isToday &&
@@ -653,28 +560,6 @@ export function Dashboard({
             100,
         )
       : 0);
-  const detailHeadphonesPct =
-    activeCheckin?.headphonesPct ??
-    (activeFrames.length > 0
-      ? Math.round(
-          (activeFrames.filter(
-            (frame) => frame.visionRead !== "unknown" && frame.headphones,
-          ).length /
-            Math.max(
-              1,
-              activeFrames.filter((frame) => frame.visionRead !== "unknown")
-                .length,
-            )) *
-            100,
-        )
-      : 0);
-  // When nothing in the hour was examined there is no percentage to report, so the
-  // summary must not print "0% headphones" — that is the same false assertion this
-  // whole change exists to remove, just in a different place on the page.
-  const detailHeadphonesUnknown =
-    activeFrames.length > 0 &&
-    activeFrames.every((frame) => frame.visionRead === "unknown");
-
   const metrics =
     tab === "today"
       ? todayMetrics(
@@ -706,13 +591,6 @@ export function Dashboard({
   const heroStatus = effectiveSelected
     ? statusLabels[effectiveSelected.status]
     : data.statusState.headline;
-  const effectiveCritical =
-    criticalPatch &&
-    activeHour !== null &&
-    criticalPatch.day === data.viewDay &&
-    criticalPatch.hour === activeHour
-      ? criticalPatch.critical
-      : (activeCheckin?.critical ?? false);
 
   function confirmCorrection(field: Armed["field"], value: boolean) {
     if (!effectiveSelected) {
@@ -740,7 +618,7 @@ export function Dashboard({
 
   // Background write for an optimistic correction: persist, then router.refresh()
   // reconciles the derived rollups (bar, heatmap, metrics). On failure, drop the
-  // patch so the refresh restores the server's value — no silent divergence.
+  // patch so the refresh restores the server's value, with no silent divergence.
   async function persistCorrection(
     snapshotId: string,
     field: Armed["field"],
@@ -802,52 +680,6 @@ export function Dashboard({
     }
   }
 
-  function confirmCriticalHour() {
-    if (activeHour === null || !activeCheckin) {
-      return;
-    }
-    setWriteError(null);
-    const day = data.viewDay;
-    const hour = activeHour;
-    const nextCritical = !effectiveCritical;
-    setCriticalArmed(false);
-    setCriticalPatch({ day, hour, critical: nextCritical });
-    void persistCritical(day, hour, nextCritical);
-  }
-
-  async function persistCritical(day: string, hour: number, critical: boolean) {
-    try {
-      const response = await fetch(
-        mirror ? "/mirror-api/critical" : "/api/critical",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ day, hour, critical }),
-        },
-      );
-      if (!response.ok) {
-        throw new Error(await response.text());
-      }
-    } catch {
-      setCriticalPatch((patch) =>
-        patch && patch.day === day && patch.hour === hour ? null : patch,
-      );
-      setWriteError("Could not save the critical hour. Tap again.");
-    }
-    router.refresh();
-  }
-
-  function tapCriticalHour() {
-    if (!activeCheckin) {
-      return;
-    }
-    if (criticalArmed) {
-      confirmCriticalHour();
-      return;
-    }
-    setCriticalArmed(true);
-  }
-
   function tapBooleanSignal(signal: EditableSignal) {
     if (armed?.field === signal.field) {
       confirmCorrection(signal.field, armed.value);
@@ -889,8 +721,8 @@ export function Dashboard({
           <div className="min-w-0 text-sm leading-5">
             <p className="font-medium text-amber-200">
               {data.vision.status === "credits"
-                ? "Headphone and focus checks are off — the AI account has run out of credit."
-                : "Headphone and focus checks are temporarily unavailable."}
+                ? "Focus checks are off: the AI account has run out of credit."
+                : "Focus checks are temporarily unavailable."}
             </p>
             <p className="mt-0.5 text-amber-200/70">
               Desk presence is still being recorded
@@ -1224,16 +1056,7 @@ export function Dashboard({
                   <span className="pb-0.5 text-sm text-zinc-500">avg</span>
                 </div>
                 <p className="mt-2 text-sm text-zinc-500">
-                  <Num>{String(detailPresentPct)}</Num>% present ·{" "}
-                  {detailHeadphonesUnknown ? (
-                    <span className="text-amber-200/80">
-                      headphones not checked
-                    </span>
-                  ) : (
-                    <>
-                      <Num>{String(detailHeadphonesPct)}</Num>% headphones
-                    </>
-                  )}
+                  <Num>{String(detailPresentPct)}</Num>% present
                 </p>
               </div>
             </div>
@@ -1241,56 +1064,6 @@ export function Dashboard({
               <Num>{String(activeFrames.length)}</Num>{" "}
               {activeFrames.length === 1 ? "snapshot" : "snapshots"} this hour
             </p>
-
-            {activeCheckin ? (
-              <motion.button
-                type="button"
-                aria-pressed={effectiveCritical}
-                onClick={() => tapCriticalHour()}
-                whileTap={reduceMotion ? undefined : { scale: 0.96 }}
-                transition={motionTransition(reduceMotion, pressSpring)}
-                animate={
-                  reduceMotion
-                    ? undefined
-                    : effectiveCritical && !criticalArmed
-                      ? { boxShadow: "0 0 20px rgba(69, 217, 119, 0.3)" }
-                      : {}
-                }
-                className={cn(
-                  "mt-4 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition",
-                  criticalArmed
-                    ? "border-zinc-100 bg-zinc-100 text-zinc-950"
-                    : effectiveCritical
-                      ? "border-green-400/30 bg-green-400/10 text-green-300"
-                      : "border-white/10 text-zinc-300 hover:border-white/20 hover:bg-white/[0.03]",
-                )}
-              >
-                <motion.div
-                  animate={
-                    reduceMotion
-                      ? undefined
-                      : effectiveCritical && !criticalArmed
-                        ? { rotate: 360 }
-                        : { rotate: 0 }
-                  }
-                  transition={motionTransition(reduceMotion, appQuick)}
-                >
-                  <Star
-                    className={cn(
-                      "size-3",
-                      criticalArmed
-                        ? "fill-zinc-950 text-zinc-950"
-                        : effectiveCritical
-                          ? "fill-green-300 text-green-300"
-                          : "text-zinc-500",
-                    )}
-                    aria-hidden
-                  />
-                </motion.div>
-                {criticalLabel(criticalArmed, effectiveCritical)}
-                <ConfirmAffordance armed={criticalArmed} />
-              </motion.button>
-            ) : null}
 
             {selectedSignals.length > 0 ? (
               <>
@@ -1498,22 +1271,9 @@ export function Dashboard({
           colors={CHART_COLORS}
           valueFormatter={formatChartValue}
           className="h-56"
-          markKey="critical"
-          flagKey="incomplete"
           selectedKey={activeHour !== null ? hourTick(activeHour) : undefined}
           onBarSelect={handleBarSelect}
         />
-        {incompleteHours > 0 ? (
-          <p className="mt-2 text-xs leading-5 text-amber-200/70">
-            <span className="font-semibold text-amber-400">?</span>{" "}
-            {incompleteHours === 1
-              ? "1 hour is"
-              : `${incompleteHours} hours are`}{" "}
-            missing headphone data — nothing examined those frames, so the bar
-            is lower than the hour really was. Open the hour and set headphones
-            to correct it.
-          </p>
-        ) : null}
       </div>
     </main>
   );

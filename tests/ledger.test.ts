@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { assembleLedger, dayRange } from "@/lib/ledger";
+import { describe, expect, test } from "bun:test";
+import { assembleLedger, dayRange, resolveWeeklyGoal } from "@/lib/ledger";
 import { MANUAL_COUNT_FIELDS } from "@/lib/ledger-fields";
 import type { LedgerEntry } from "@/lib/types";
 
@@ -79,4 +79,17 @@ test("a stored row missing newer counts reads them as zero", () => {
   expect(data.days[0].linkedinMessages).toBe(0);
   expect(data.days[0].reachouts).toBe(12);
   expect(Number.isNaN(data.days[0].dailyValue)).toBe(false);
+});
+
+describe("the decided 70 hour goal", () => {
+  const saved = [{ weekStart: "2026-10-26", reachouts: 200, hours: 60, emails: 0, connectionRequests: 200 }] as unknown as Parameters<typeof resolveWeeklyGoal>[1];
+
+  test("applies from Nov 2 with no re-saving, whatever an older goal says", () => {
+    expect(resolveWeeklyGoal("2026-11-02", saved).hours).toBe(70);
+    expect(resolveWeeklyGoal("2026-12-28", saved).hours).toBe(70);
+  });
+
+  test("never rewrites a week before the decision", () => {
+    expect(resolveWeeklyGoal("2026-10-26", saved).hours).toBe(60);
+  });
 });

@@ -10,7 +10,6 @@ import { shiftDay } from "@/lib/time";
 export const PLAN_DAY_START = 6 * 60;
 export const PLAN_DAY_END = 23 * 60;
 export const PLAN_SNAP_MINUTES = 15;
-export const WEEK_HOURS_GOAL = 70;
 const DEFAULT_WAKE_TO_DESK_MINUTES = 60;
 const MAX_TITLE_LENGTH = 120;
 const MAX_ACTUALS_PER_DAY = 200;

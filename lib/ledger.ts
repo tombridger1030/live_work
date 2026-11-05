@@ -45,6 +45,7 @@ export const LEDGER_WEEKS = 13; // ~a quarter of recent history, board fits one 
 // never a live target.
 export const WEEKLY_REACHOUT_TARGET = 250;
 export const WEEKLY_HOURS_TARGET = 70;
+const WEEKLY_HOURS_TARGET_FROM_WEEK = "2026-11-02";
 
 export type WeeklyTargets = {
   outreach: OutreachGoal;
@@ -356,6 +357,11 @@ export function resolveWeeklyGoal(
       };
       latestWeekStart = goal.weekStart;
     }
+  }
+  // The owner decided 70 hours. It applies from this week on with no re-saving,
+  // whatever an older saved goal or a published copy still says about hours.
+  if (weekStart >= WEEKLY_HOURS_TARGET_FROM_WEEK) {
+    return { ...resolved, hours: WEEKLY_HOURS_TARGET };
   }
   return resolved;
 }
