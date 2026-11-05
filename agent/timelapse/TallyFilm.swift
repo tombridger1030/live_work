@@ -66,8 +66,13 @@ func checkIns(day: String) -> [CheckIn]? {
   let done = DispatchSemaphore(value: 0)
   var result: [CheckIn]?
   URLSession.shared.dataTask(with: request) { data, response, _ in
-    if (response as? HTTPURLResponse)?.statusCode == 200, let data {
+    let status = (response as? HTTPURLResponse)?.statusCode
+    if status == 200, let data {
       result = (try? JSONDecoder().decode(Presence.self, from: data))?.frames
+    } else if status == 404 {
+      // The site answered: no check-ins exist for this day, as when the webcam was
+      // unplugged. That's different from not being able to ask.
+      result = []
     }
     done.signal()
   }.resume()
