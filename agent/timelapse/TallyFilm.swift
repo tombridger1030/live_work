@@ -3,7 +3,7 @@
 //
 //   tally-film build            film every past day with frames and no film yet
 //   tally-film day YYYY-MM-DD   rebuild one day's film, today included
-//   tally-film export today|week|push 16:9|9:16    prints the exported file's path
+//   tally-film export today|week|push|YYYY-MM-DD 16:9|9:16    prints the file's path
 //
 // Time the owner was away is dropped by reading the 5-minute check-ins, not by
 // checking every frame. The clock and hours are burned in; task names never are.
@@ -210,6 +210,7 @@ func export(range: String, shape: String) -> URL {
   let today = Date()
   let todayKey = dayFormatter.string(from: today)
   var first: String
+  var last = todayKey
   switch range {
   case "today": first = todayKey
   case "week":
@@ -217,14 +218,17 @@ func export(range: String, shape: String) -> URL {
     calendar.timeZone = .current
     first = dayFormatter.string(from: calendar.dateInterval(of: .weekOfYear, for: today)!.start)
   case "push": first = pushStartDay
-  default: fail("range must be today, week or push")
+  default:
+    guard dayFormatter.date(from: range) != nil else { fail("range must be today, week, push or a day") }
+    first = range
+    last = range
   }
   guard shape == "16:9" || shape == "9:16" else { fail("shape must be 16:9 or 9:16") }
-  // Today's film changes all day, so it's made fresh rather than reused.
-  _ = buildDay(todayKey)
-  if first > todayKey { first = todayKey }
+  // The newest day's film changes while it's being recorded, so it's made fresh.
+  _ = buildDay(last)
+  if first > last { first = last }
   let films = ((try? FileManager.default.contentsOfDirectory(atPath: daysFolder.path)) ?? [])
-    .filter { $0.hasSuffix(".mp4") && !$0.hasPrefix(".") && String($0.dropLast(4)) >= first && String($0.dropLast(4)) <= todayKey }
+    .filter { $0.hasSuffix(".mp4") && !$0.hasPrefix(".") && String($0.dropLast(4)) >= first && String($0.dropLast(4)) <= last }
     .sorted()
   guard !films.isEmpty else { fail("No frames yet for this range. Start the timelapse and sit at your desk for a bit.") }
 
@@ -274,5 +278,5 @@ case "day" where arguments.count == 3:
 case "export" where arguments.count == 4:
   print(export(range: arguments[2], shape: arguments[3]).path)
 default:
-  fail("usage: tally-film build | day YYYY-MM-DD | export today|week|push 16:9|9:16")
+  fail("usage: tally-film build | day YYYY-MM-DD | export today|week|push|YYYY-MM-DD 16:9|9:16")
 }

@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Records the day's timelapse while the Start timelapse button on Tally says so. This
-# job always runs, but the camera is only used between Start and Stop. On Stop, or at
-# midnight if nobody pressed it, it makes the film and opens it. Frames stay on this
+# Records the day's timelapse. This job always runs, but the camera is only used from
+# the first check-in of the day that sees the owner until they press End or midnight.
+# Then it makes the film and opens it. Frames stay on this
 # Mac; the film maker drops the time nobody was at the desk.
 #
 # imagesnap runs directly from zsh on purpose: under launchd the camera permission
@@ -42,11 +42,12 @@ notify() {
   /usr/bin/osascript -e "display notification \"$1\" with title \"Tally timelapse\"" >/dev/null 2>&1
 }
 
+# Named by the day recorded, because at midnight "today" is already the next day.
 make_film() {
   local out
-  if out="$("$FILM" export today 16:9 2>/dev/null)" && [ "$out" != "" ]; then
+  if out="$("$FILM" export "$run_day" 16:9 2>/dev/null)" && [ "$out" != "" ]; then
     /usr/bin/open "$out"
-    "$FILM" export today 9:16 >/dev/null 2>&1
+    "$FILM" export "$run_day" 9:16 >/dev/null 2>&1
   else
     notify "No film today: no frames were taken. Is your camera plugged in?"
   fi
@@ -62,6 +63,7 @@ camera_connected() {
 running=0
 confirmed=0
 was_running=0
+run_day=""
 frames_since_check=$RUNNING_CHECK_EVERY_FRAMES
 
 while true; do
@@ -82,7 +84,8 @@ while true; do
   fi
 
   started=$(/bin/date +%s)
-  folder="$ROOT/$(/bin/date +%F)"
+  run_day=$(/bin/date +%F)
+  folder="$ROOT/$run_day"
   /bin/mkdir -p "$folder"
   # alarm kills a wedged camera so one stuck grab can't stop every later frame.
   if camera_connected && /usr/bin/perl -e 'alarm shift; exec @ARGV' 8 /opt/homebrew/bin/imagesnap -q -d "$CAMERA" -w 1 "$folder/$started.jpg" >/dev/null 2>&1; then

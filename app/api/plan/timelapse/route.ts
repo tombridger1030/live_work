@@ -7,10 +7,12 @@ import {
 import { getOptionalEnv } from "@/lib/env";
 import {
   localMinutes,
+  PLAN_DAY_START,
   PlanRuleError,
   timelapseStatus,
-  type TimelapseAction,
+  type PlanDoc,
 } from "@/lib/plan";
+import { readDayFrames } from "@/lib/plan-server";
 import { defaultPlanStore, updatePlan } from "@/lib/plan-store";
 import { appTimeZone, localDayKey } from "@/lib/time";
 
@@ -29,20 +31,54 @@ function respond(status: ReturnType<typeof timelapseStatus>): Response {
 }
 
 /**
- * Whether the day's timelapse should be recording. Read by the button at the top of
- * Tally (owner session) and by the Mac's capture job (app token), which polls this.
- * 200 with `{ running, confirmed, startedAt, startedMinutes }`, 401 for anyone else.
+ * Starts the day's run if nothing has yet today and a check-in from the morning on
+ * has seen the owner. Only the Mac's polling calls this, and it stops reading check-ins
+ * once a run exists. A failed read means "not yet": the next poll asks again.
+ */
+async function startOnFirstCheckIn(doc: PlanDoc, now: Date): Promise<PlanDoc> {
+  const today = localDayKey(now);
+  if (
+    doc.timelapse?.day === today ||
+    localMinutes(now, appTimeZone()) < PLAN_DAY_START
+  )
+    return doc;
+  try {
+    const checkIns = await readDayFrames(today, now, appTimeZone());
+    const seen = checkIns?.frames.some(
+      (frame) => frame.present && frame.minute >= PLAN_DAY_START,
+    );
+    if (!seen) return doc;
+    return await updatePlan(
+      defaultPlanStore(),
+      { op: "timelapse", action: "auto" },
+      today,
+      now.toISOString(),
+    );
+  } catch (error) {
+    console.error("[timelapse] couldn't check for the first check-in", error);
+    return doc;
+  }
+}
+
+/**
+ * Whether the day's timelapse is recording. Read by the control at the top of Tally
+ * (owner session) and polled by the Mac's capture job (app token), and that poll is
+ * what starts the run at the owner's first check-in of the day. 200 with `{ running,
+ * confirmed, ended, startedAt, startedMinutes }`, 401 for anyone else.
  */
 export async function GET(request: Request): Promise<Response> {
+  const fromMac = isBearerAuthorized(request, getOptionalEnv(APP_TOKEN_ENV));
   if (
-    !isBearerAuthorized(request, getOptionalEnv(APP_TOKEN_ENV)) &&
+    !fromMac &&
     !isOwnerReadAuthorized(request, getOptionalEnv("OWNER_SECRET"))
   ) {
     return jsonError("Unauthorized", 401);
   }
+  const now = new Date();
   try {
     const { doc } = await defaultPlanStore().read();
-    return respond(timelapseStatus(doc, localDayKey(new Date())));
+    const current = fromMac ? await startOnFirstCheckIn(doc, now) : doc;
+    return respond(timelapseStatus(current, localDayKey(now)));
   } catch (error) {
     console.error("[timelapse] read failed", error);
     return jsonError("The timelapse could not be read.", 503);
@@ -50,9 +86,9 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 /**
- * Body `{ action }`. The owner sends "start" or "stop"; the Mac sends "confirm"
- * once it has really taken a frame, which is the only thing that makes the button
- * say it's recording. The server's clock sets every time.
+ * Body `{ action }`. The owner sends "stop" to end it or "start" to resume after ending
+ * it; the Mac sends "confirm" once it has really taken a frame, which is the only thing
+ * that makes the control say it's recording. The server's clock sets every time.
  */
 export async function POST(request: Request): Promise<Response> {
   const bearer = isBearerAuthorized(request, getOptionalEnv(APP_TOKEN_ENV));
@@ -77,7 +113,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const doc = await updatePlan(
       defaultPlanStore(),
-      { op: "timelapse", action: action as TimelapseAction },
+      { op: "timelapse", action },
       today,
       now.toISOString(),
     );

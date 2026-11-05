@@ -41,6 +41,8 @@ function mondayIndex(day: string): number {
 // "sunday will always be a half day. but saturdays i spend all day working."
 const DAY_WEIGHTS = [1, 1, 1, 1, 1, 1, 0.5] as const;
 const HOURS_ABOVE_BEST_DAY = 1;
+/** No days off, just short weekends (owner, 2026-11-05): each is half a weekday. */
+const HOURS_DAY_WEIGHTS = [1, 1, 1, 1, 1, 0.5, 0.5] as const;
 const WEEKDAYS = 5;
 
 // Weight of `day` and every later day through Sunday.
@@ -101,7 +103,7 @@ export type PaceOptions = {
  */
 /**
  * A day's hours bar under the owner's rule (2026-11-04): its plain share of the
- * week's goal, Sunday at half, and never more than about an hour above the best day
+ * week's goal, weekends at half, and never more than about an hour above the best day
  * on record. Missed hours don't roll forward, so a bad Monday can't make Friday ask
  * for 17 hours; the week simply lands short.
  *
@@ -110,8 +112,8 @@ export type PaceOptions = {
  *   no cap yet, since there's nothing to measure against
  */
 export function dailyHoursBar(weeklyGoal: number, day: string, bestEarlier: number): number {
-  const totalWeight = DAY_WEIGHTS.reduce((sum, weight) => sum + weight, 0);
-  const share = (weeklyGoal * DAY_WEIGHTS[mondayIndex(day)]) / totalWeight;
+  const totalWeight = HOURS_DAY_WEIGHTS.reduce((sum, weight) => sum + weight, 0);
+  const share = (weeklyGoal * HOURS_DAY_WEIGHTS[mondayIndex(day)]) / totalWeight;
   const capped = bestEarlier > 0 ? Math.min(share, bestEarlier + HOURS_ABOVE_BEST_DAY) : share;
   return Math.ceil(capped * 10 - 1e-9) / 10;
 }

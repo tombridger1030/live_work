@@ -8,6 +8,7 @@ import { mirrorLatestId } from "@/lib/mirror";
 import { shouldReloadForLatestSnapshot } from "@/lib/return-refresh";
 import { GET as timelapseGet, POST as timelapsePost } from "@/app/api/plan/timelapse/route";
 import { emptyPlanDoc, parsePlanDoc, timelapseStatus } from "@/lib/plan";
+import { GET as voiceGet, POST as voicePost, PUT as voicePut } from "@/app/api/plan/voice/route";
 import { middleware } from "@/middleware";
 import { NextRequest } from "next/server";
 import { localDayKey, shiftDay } from "@/lib/time";
@@ -248,5 +249,42 @@ describe("the timelapse switch", () => {
   test("a plan saved before the switch existed still loads", () => {
     const { timelapse: _dropped, ...old } = emptyPlanDoc();
     expect(parsePlanDoc(old).timelapse).toBeNull();
+  });
+});
+
+describe("the voice note hand-off", () => {
+  const app = { authorization: `Bearer ${APP_TOKEN}` };
+  const url = "https://example.test/api/plan/voice";
+  const record = (headers: Record<string, string>) => voicePost(new Request(url, { method: "POST", headers: { "content-type": "audio/wav", ...headers }, body: new Uint8Array([1, 2, 3]) }));
+  const finish = (body: unknown, headers: Record<string, string> = app) => voicePut(new Request(url, { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }));
+
+  test("nobody without a session or the token touches a recording", async () => {
+    expect((await record({})).status).toBe(401);
+    expect((await record(app)).status).toBe(401);
+    expect((await voiceGet(new Request(url))).status).toBe(401);
+    expect((await voiceGet(new Request(`${url}?audio=${today}`))).status).toBe(401);
+    expect((await finish({ day: today, transcript: "x" }, {})).status).toBe(401);
+    expect((await finish({ day: today, transcript: "x" }, { cookie: cookie(), origin: "https://example.test" })).status).toBe(401);
+  });
+
+  test("a recording reaches the Mac, comes back as a note, and is then deleted", async () => {
+    expect((await record({ cookie: cookie(), origin: "https://example.test" })).status).toBe(200);
+    const asked = (await (await voiceGet(new Request(url, { headers: app }))).json()) as { job: { day: string; prompt: string } };
+    expect(asked.job.day).toBe(today);
+    const audio = await voiceGet(new Request(`${url}?audio=${today}`, { headers: app }));
+    expect([...new Uint8Array(await audio.arrayBuffer())]).toEqual([1, 2, 3]);
+
+    expect((await finish({ day: today, transcript: "Went fine.", reply: null })).status).toBe(200);
+    const after = (await (await voiceGet(new Request(url, { headers: app }))).json()) as { job: unknown };
+    expect(after.job).toBeNull();
+    expect((await voiceGet(new Request(`${url}?audio=${today}`, { headers: app }))).status).toBe(404);
+    const page = (await (await voiceGet(new Request(url, { headers: { cookie: cookie() } }))).json()) as { doc: { reviews: Record<string, { transcript: string; planned: boolean }> } };
+    expect(page.doc.reviews[today]).toMatchObject({ transcript: "Went fine.", planned: false });
+  });
+
+  test("an empty recording and an empty transcript are refused", async () => {
+    const empty = await voicePost(new Request(url, { method: "POST", headers: { cookie: cookie(), origin: "https://example.test" }, body: new Uint8Array([]) }));
+    expect(empty.status).toBe(400);
+    expect((await finish({ day: today, transcript: "  " })).status).toBe(400);
   });
 });

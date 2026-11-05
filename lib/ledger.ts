@@ -105,11 +105,11 @@ export type LedgerDay = ManualCounts & {
   featureDone: boolean; // Legacy stored data only; never contributes to activity.
   commits: number;
   merges: number;
-  targets: DailyTargets | null; // this weekday's share of its week's goal; null on weekends
+  targets: DailyTargets | null; // this day's share of its week's goal; null only on weekends before Nov 2
   catchUp: DailyTargets | null; // elapsed weekends only: this day's share of what is left, never scored; null otherwise
   due: DueToday | null; // follow-ups and answers this day owes; null before the split
   sends: DaySends | null; // what the goals share is earned from; null on weekends
-  dailyValue: number | null; // null on weekends: extra work is never scored
+  dailyValue: number | null; // null only on weekends before Nov 2, which were never scored
   scoreParts: ScoreParts | null; // goals (of 70) + hours (of 30) = dailyValue; null on weekends
   hoursPace?: HoursPace; // live only; historical dates always use their full goal
   weekendPlan?: WeekendPlanDay[]; // today only, Monday to Saturday: see `weekendPlan`
@@ -404,9 +404,9 @@ export function weeklyProgress(
   tally: OutreachTally,
   hours: number,
   targets: WeeklyTargets = DEFAULT_WEEKLY_TARGETS,
-  // From the split on, code earns its points by the share of the week's five
-  // weekdays with a merged PR.
-  code?: { weekStart: string; weekdaysWithMerge: number },
+  // From the split on, code earns its points by the share of the week's seven
+  // days with a merged PR.
+  code?: { weekStart: string; daysWithMerge: number },
 ) {
   const outreachPct = outreachProgress(tally, targets.outreach);
   const hoursPct = hoursProgress(hours, targets.hours);
@@ -419,7 +419,7 @@ export function weeklyProgress(
   const weights = code ? scoreWeights(code.weekStart) : { goals: GOALS_POINTS, code: 0, hours: HOURS_POINTS };
   const scoreParts: ScoreParts = {
     goals: Math.round(weights.goals * outreachPct),
-    ...(weights.code > 0 && code ? { code: Math.round((weights.code * Math.min(5, code.weekdaysWithMerge)) / 5) } : {}),
+    ...(weights.code > 0 && code ? { code: Math.round((weights.code * Math.min(7, code.daysWithMerge)) / 7) } : {}),
     hours: Math.round(weights.hours * hoursPct),
   };
   const baseValue = scoreTotal(scoreParts);
@@ -657,7 +657,8 @@ export function assembleLedger(
     const credited = creditedHours(hours, counts.awayMinutes);
     const weekly = weeklyTargetsFor(day);
     const bars = dayBars(weekly, loggedEarlier, hoursEarlier, day, bestDayEarlier);
-    const targets = isWeekday(day) ? bars : null;
+    // Every day counts from the split on: no days off, just short weekends.
+    const targets = isWeekday(day) || day >= OUTREACH_CODE_HOURS_FROM_DAY ? bars : null;
     const tally = outreachTally(counts);
     const plan =
       state === "today" && inRange
@@ -844,7 +845,7 @@ function buildWeek(weekDays: LedgerDay[], goal: WeeklyTargets): LedgerWeek {
   const endLabel = weekDays[weekDays.length - 1].label;
   const progress = weeklyProgress(outreachTally(counts), credited, goal, {
     weekStart: weekDays[0].day,
-    weekdaysWithMerge: elapsedDays.filter((d) => d.targets !== null && d.merges > 0).length,
+    daysWithMerge: elapsedDays.filter((d) => d.merges > 0).length,
   });
   return {
     weekStart: weekDays[0].day,

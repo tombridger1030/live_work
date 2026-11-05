@@ -7,24 +7,26 @@ import { formatClock } from "@/lib/plan";
 type Status = {
   running: boolean;
   confirmed: boolean;
+  ended: boolean;
   startedMinutes: number | null;
 };
 
 /** How often to check, only while waiting for the Mac to confirm it's recording. */
 const WAITING_POLL_MS = 5000;
-/** How often to re-read otherwise, so a stop from another device or at midnight shows. */
+/** How often to re-read otherwise, so the morning start or midnight's end shows up. */
 const IDLE_POLL_MS = 60_000;
 
 /**
- * The one control for the day's timelapse, shown to the owner at the top of every
- * page. It says "Recording" only once the Mac has actually taken a frame, so a Mac
- * that's asleep or off reads as waiting rather than as a film being made.
+ * The day's timelapse, shown to the owner at the top of every page. It starts itself
+ * at the first check-in of the day, so before that there's nothing to press. It says
+ * "Recording" only once the Mac has really taken a frame, so a Mac that's asleep or
+ * has no camera reads as starting rather than as a film being made.
  */
 export function TimelapseControl() {
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(false);
-  const [justStopped, setJustStopped] = useState(false);
+  const [justEnded, setJustEnded] = useState(false);
 
   const waiting = Boolean(status?.running && !status.confirmed);
 
@@ -58,7 +60,7 @@ export function TimelapseControl() {
       });
       if (!response.ok) throw new Error(String(response.status));
       setStatus((await response.json()) as Status);
-      setJustStopped(action === "stop");
+      setJustEnded(action === "stop");
     } catch {
       setProblem(true);
     } finally {
@@ -90,7 +92,7 @@ export function TimelapseControl() {
             />
             {status.confirmed && status.startedMinutes !== null
               ? `Recording since ${formatClock(status.startedMinutes)}`
-              : "Waiting for your Mac and camera"}
+              : "Timelapse starting. Is your webcam plugged in?"}
           </span>
           <Button
             size="sm"
@@ -98,12 +100,12 @@ export function TimelapseControl() {
             disabled={busy}
             onClick={() => void send("stop")}
           >
-            Stop
+            End
           </Button>
         </>
-      ) : (
+      ) : status.ended ? (
         <>
-          {justStopped ? (
+          {justEnded ? (
             <span
               role="status"
               className="hidden whitespace-nowrap text-zinc-400 sm:inline"
@@ -111,10 +113,19 @@ export function TimelapseControl() {
               Your film opens on your Mac in a minute.
             </span>
           ) : null}
-          <Button size="sm" disabled={busy} onClick={() => void send("start")}>
-            Start timelapse
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void send("start")}
+          >
+            Resume timelapse
           </Button>
         </>
+      ) : (
+        <span className="hidden whitespace-nowrap text-zinc-500 sm:inline">
+          Timelapse starts when you sit down
+        </span>
       )}
     </div>
   );

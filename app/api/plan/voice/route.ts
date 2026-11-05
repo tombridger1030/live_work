@@ -1,165 +1,148 @@
 import {
   isBearerAuthorized,
   isOwnerMutationAuthorized,
+  isOwnerReadAuthorized,
   jsonError,
 } from "@/lib/auth";
 import { getOptionalEnv } from "@/lib/env";
 import { PlanRuleError } from "@/lib/plan";
 import { defaultPlanStore, updatePlan } from "@/lib/plan-store";
-import { parseVoiceReply, voicePrompt } from "@/lib/plan-voice";
-import { localDayKey, shiftDay } from "@/lib/time";
+import { buildVoiceReview, voicePrompt } from "@/lib/plan-voice";
+import { defaultVoiceAudioStore } from "@/lib/plan-voice-audio";
+import { isValidDayKey, localDayKey, shiftDay } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
 
 /** Three minutes at the page's 12 kHz mono, inside Vercel's 4.5 MB request limit. */
 const MAX_AUDIO_BYTES = 4_400_000;
-const MODEL_TIMEOUT_MS = 100_000;
-const DEFAULT_MODEL = "qwen/qwen3.8-omni-flash";
-/** What the measurement compares. The app token can pick one; a browser can't. */
-const TRIAL_MODELS = new Set([
-  DEFAULT_MODEL,
-  "xiaomi/mimo-v2.6-flash",
-  "google/gemini-2.5-flash-lite",
-  "google/gemini-2.5-flash",
-]);
+const MAX_TRANSCRIPT_LENGTH = 20_000;
+const APP_TOKEN_ENV = "TALLY_APP_TOKEN";
 
-function chosenModel(request: Request, bearer: boolean): string | null {
-  const asked = new URL(request.url).searchParams.get("model");
-  if (!asked) return getOptionalEnv("TALLY_VOICE_MODEL") ?? DEFAULT_MODEL;
-  return bearer && TRIAL_MODELS.has(asked) ? asked : null;
-}
+const fromMac = (request: Request) =>
+  isBearerAuthorized(request, getOptionalEnv(APP_TOKEN_ENV));
+const noStore = { "cache-control": "no-store" };
 
 /**
- * Takes one evening voice note as a WAV body and saves the review it produces: the
- * transcript, what went wrong, what changes tomorrow, and a draft of tomorrow's blocks.
- *
- * Owner only, checked before the audio is read, and capped per day because each call
- * costs money. Nothing reaches the calendar here. Responses: 200 `{ doc, review }`,
- * 400 no usable audio, 401 not the owner, 409 today's cap reached, 413 too
- * long, 502 the model failed or answered nonsense, so the owner can simply try again.
+ * The owner's recording, as a WAV body, waiting for the Mac to transcribe it. Owner
+ * session only, checked before the audio is read, and capped per day. 200 `{ doc }`,
+ * 400 no audio, 401 not the owner, 409 today's cap reached, 413 too long.
  */
 export async function POST(request: Request): Promise<Response> {
-  const bearer = isBearerAuthorized(request, getOptionalEnv("TALLY_APP_TOKEN"));
-  if (
-    !bearer &&
-    !isOwnerMutationAuthorized(request, getOptionalEnv("OWNER_SECRET"))
-  ) {
+  if (!isOwnerMutationAuthorized(request, getOptionalEnv("OWNER_SECRET")))
     return jsonError("Unauthorized", 401);
-  }
-  const model = chosenModel(request, bearer);
-  if (!model) return jsonError("Unknown model", 400);
-  // Comparing models with the app token: answers only, and the owner's plan is untouched.
-  const trial = bearer && new URL(request.url).searchParams.has("model");
-  const apiKey =
-    getOptionalEnv("OPENROUTER_KEY") ?? getOptionalEnv("OPENROUTER_API_KEY");
-  if (!apiKey) return jsonError("Voice notes aren't configured.", 503);
   const audio = Buffer.from(await request.arrayBuffer());
   if (audio.length === 0) return jsonError("No audio", 400);
   if (audio.length > MAX_AUDIO_BYTES)
     return jsonError("That note is over three minutes.", 413);
-
-  const store = defaultPlanStore();
   const now = new Date();
   const today = localDayKey(now);
-  const tomorrow = shiftDay(today, 1);
-  let doc;
   try {
-    doc = trial
-      ? (await store.read()).doc
-      : await updatePlan(store, { op: "countVoice" }, today, now.toISOString());
+    await defaultVoiceAudioStore().save(today, audio);
+    const doc = await updatePlan(
+      defaultPlanStore(),
+      { op: "queueVoice" },
+      today,
+      now.toISOString(),
+    );
+    return Response.json({ doc }, { headers: noStore });
   } catch (error) {
     if (error instanceof PlanRuleError) return jsonError(error.message, 409);
-    console.error("[voice] couldn't read the plan", error);
-    return jsonError("The note could not be saved.", 503);
+    console.error("[voice] couldn't save the recording", error);
+    return jsonError("That didn't save. Try again.", 503);
   }
+}
 
-  let reply: {
-    choices?: { message?: { content?: string } }[];
-    usage?: unknown;
-  };
+/**
+ * For the owner's page: `{ doc }`, to watch for the finished note. For the Mac's
+ * worker: `{ job: { day, prompt } | null }`, or the recording's bytes with `?audio=DAY`.
+ * 401 for anyone else, 404 when that recording is gone.
+ */
+export async function GET(request: Request): Promise<Response> {
+  const mac = fromMac(request);
+  if (!mac && !isOwnerReadAuthorized(request, getOptionalEnv("OWNER_SECRET")))
+    return jsonError("Unauthorized", 401);
   try {
-    const response = await fetch(
-      "https://openrouter.ai/api/v1/chat/completions",
-      {
-        method: "POST",
-        signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
-        headers: {
-          authorization: `Bearer ${apiKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0,
-          response_format: { type: "json_object" },
-          usage: { include: true },
-          messages: [
-            {
-              role: "user",
-              content: [
-                { type: "text", text: voicePrompt(doc, today, tomorrow) },
-                {
-                  type: "input_audio",
-                  input_audio: {
-                    data: audio.toString("base64"),
-                    format: "wav",
-                  },
-                },
-              ],
-            },
-          ],
-        }),
-      },
-    );
-    if (response.status === 401 || response.status === 402) {
-      console.error("[voice] the model key was refused", response.status);
-      return jsonError(
-        "Voice notes need a working AI key. Nothing was saved, and this isn't your recording's fault.",
-        503,
-      );
+    const { doc } = await defaultPlanStore().read();
+    if (!mac) return Response.json({ doc }, { headers: noStore });
+    const audioDay = new URL(request.url).searchParams.get("audio");
+    if (audioDay !== null) {
+      if (!isValidDayKey(audioDay)) return jsonError("Invalid day", 400);
+      const audio = await defaultVoiceAudioStore().read(audioDay);
+      return audio
+        ? new Response(new Uint8Array(audio), {
+            headers: { "content-type": "audio/wav", ...noStore },
+          })
+        : jsonError("No recording", 404);
     }
-    if (!response.ok)
-      throw new Error(
-        `model returned ${response.status}: ${(await response.text()).slice(0, 200)}`,
-      );
-    reply = (await response.json()) as typeof reply;
-  } catch (error) {
-    console.error("[voice] model call failed", model, error);
-    return jsonError(
-      "Couldn't hear that one. Your note wasn't saved; try again.",
-      502,
+    const job = doc.voiceJob && !doc.voiceJob.failed ? doc.voiceJob : null;
+    return Response.json(
+      {
+        job: job && {
+          day: job.day,
+          prompt: voicePrompt(doc, job.day, shiftDay(job.day, 1)),
+        },
+      },
+      { headers: noStore },
     );
+  } catch (error) {
+    console.error("[voice] read failed", error);
+    return jsonError("Couldn't read that.", 503);
   }
+}
 
+/**
+ * The Mac's result: `{ day, transcript, reply }`, or `{ day, failed: true }` when it
+ * couldn't transcribe. `reply` is the local model's answer, or null when this Mac has
+ * no model, in which case the transcript is still saved. The recording is deleted either
+ * way, once the note is saved or marked failed. App token only.
+ */
+export async function PUT(request: Request): Promise<Response> {
+  if (!fromMac(request)) return jsonError("Unauthorized", 401);
+  const body: unknown = await request.json().catch(() => null);
+  if (typeof body !== "object" || body === null)
+    return jsonError("Invalid result", 400);
+  const { day, transcript, reply, failed } = body as Record<string, unknown>;
+  if (typeof day !== "string" || !isValidDayKey(day))
+    return jsonError("Invalid day", 400);
+  const now = new Date();
+  const today = localDayKey(now);
+  const store = defaultPlanStore();
   try {
-    const review = parseVoiceReply(
-      reply.choices?.[0]?.message?.content ?? "",
-      today,
-      tomorrow,
+    if (failed === true) {
+      const doc = await updatePlan(
+        store,
+        { op: "failVoice" },
+        today,
+        now.toISOString(),
+      );
+      await defaultVoiceAudioStore().remove(day);
+      return Response.json({ job: doc.voiceJob }, { headers: noStore });
+    }
+    if (
+      typeof transcript !== "string" ||
+      !transcript.trim() ||
+      transcript.length > MAX_TRANSCRIPT_LENGTH
+    ) {
+      return jsonError("Invalid transcript", 400);
+    }
+    const review = buildVoiceReview(
+      transcript,
+      typeof reply === "string" ? reply : null,
+      day,
+      shiftDay(day, 1),
       now.toISOString(),
       () => crypto.randomUUID(),
     );
-    if (trial) {
-      return Response.json(
-        { review, usage: reply.usage },
-        { headers: { "cache-control": "no-store" } },
-      );
-    }
-    const saved = await updatePlan(
+    await updatePlan(
       store,
       { op: "saveReview", review },
       today,
       now.toISOString(),
     );
-    return Response.json(
-      { doc: saved, review },
-      { headers: { "cache-control": "no-store" } },
-    );
+    await defaultVoiceAudioStore().remove(day);
+    return Response.json({ review }, { headers: noStore });
   } catch (error) {
-    console.error("[voice] unusable reply", model, error);
-    return jsonError(
-      "Couldn't make sense of that one. Your note wasn't saved; try again.",
-      502,
-    );
+    console.error("[voice] couldn't save the result", error);
+    return jsonError("Couldn't save that.", 503);
   }
 }

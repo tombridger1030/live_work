@@ -74,9 +74,9 @@ const BarChart = dynamic(
 
 // Stable references so the memoized BarChart skips re-rendering on dashboard state
 // changes (arming a tag, switching frames or tabs) that never touch the chart data.
-const CHART_CATEGORIES = ["score"];
+const CHART_CATEGORIES = ["present"];
 const CHART_COLORS: AvailableChartColorsKeys[] = ["bright"];
-const formatChartValue = (value: number): string => String(value);
+const formatChartValue = (value: number): string => `${value}%`;
 const FRAME_STRIP_FALLBACK_VISIBLE_COUNT = 4;
 const FRAME_STRIP_THUMB_WIDTH_PX = 80;
 const FRAME_STRIP_GAP_PX = 8;
@@ -185,13 +185,6 @@ function todayMetrics(
         deltaNote,
       ),
     },
-    {
-      label: "Avg focus",
-      value: today.avgScore,
-      decimals: 0,
-      suffix: "%",
-      ...trend(today.avgScore, previous?.avgScore ?? null, 0, deltaNote, "%"),
-    },
   ];
 }
 
@@ -208,13 +201,6 @@ function averageMetrics(
       decimals: 1,
       suffix: "",
       ...trend(last7.hoursPresent, baseline?.hoursPresent ?? null, 1, note),
-    },
-    {
-      label: "Avg focus",
-      value: last7.avgScore,
-      decimals: 0,
-      suffix: "%",
-      ...trend(last7.avgScore, baseline?.avgScore ?? null, 0, note, "%"),
     },
   ];
 }
@@ -515,7 +501,7 @@ export function Dashboard({
     const rows: Array<{
       hour: number;
       label: string;
-      score: number;
+      present: number;
     }> = [];
     for (let hour = 0; hour < 24; hour += 1) {
       if (isQuietHour(hour)) continue;
@@ -523,7 +509,7 @@ export function Dashboard({
       rows.push({
         hour,
         label: hourTick(hour),
-        score: checkin?.avgScore ?? 0,
+        present: checkin?.presentPct ?? 0,
       });
     }
     return rows;
@@ -543,14 +529,6 @@ export function Dashboard({
     selected !== null &&
     liveFrameId !== null &&
     selected.id === liveFrameId;
-  const detailAvg =
-    activeCheckin?.avgScore ??
-    (activeFrames.length > 0
-      ? Math.round(
-          activeFrames.reduce((total, frame) => total + frame.score, 0) /
-            activeFrames.length,
-        )
-      : 0);
   const detailPresentPct =
     activeCheckin?.presentPct ??
     (activeFrames.length > 0
@@ -921,7 +899,7 @@ export function Dashboard({
                               type="button"
                               role="option"
                               aria-selected={isSelectedFrame}
-                              aria-label={`Snapshot at ${frameTime(frame.capturedAt, data.timeZone)}, focus ${frame.score}`}
+                              aria-label={`Snapshot at ${frameTime(frame.capturedAt, data.timeZone)}, ${frame.present ? "at the desk" : "away"}`}
                               onClick={() => setFrameIndex(position)}
                               whileTap={
                                 reduceMotion ? undefined : { scale: 0.96 }
@@ -949,9 +927,6 @@ export function Dashboard({
                                 className="absolute inset-x-0 bottom-0 h-1.5 bg-zinc-300"
                                 aria-hidden
                               />
-                              <span className="absolute top-1 right-1 rounded bg-black/70 px-1 text-[10px] text-zinc-100">
-                                <Num>{String(frame.score)}</Num>
-                              </span>
                             </motion.button>
                           );
                         })}
@@ -1030,13 +1005,13 @@ export function Dashboard({
             <div className="flex items-end gap-6 sm:gap-8">
               <div className="min-w-0">
                 <p className="mb-2 text-[11px] font-medium tracking-[0.14em] text-zinc-500 uppercase">
-                  {isLive ? "Right now" : "This snapshot"}
+                  {data.isToday ? "Today" : data.viewDayLabel}
                 </p>
                 <div className="flex items-end gap-1.5">
                   <Num className="text-6xl leading-none font-semibold tracking-[-0.05em] text-zinc-50">
-                    {String(effectiveSelected?.score ?? 0)}
+                    {data.stats.hoursPresent.toFixed(1)}
                   </Num>
-                  <span className="pb-1 text-lg text-zinc-500">/100</span>
+                  <span className="pb-1 text-lg text-zinc-500">h at the desk</span>
                 </div>
                 <p className="mt-2 text-sm text-zinc-500">
                   {selected
@@ -1051,12 +1026,12 @@ export function Dashboard({
                 </p>
                 <div className="flex items-end gap-1.5">
                   <Num className="text-3xl leading-none font-semibold tracking-[-0.04em] text-zinc-200">
-                    {String(detailAvg)}
+                    {String(detailPresentPct)}
                   </Num>
-                  <span className="pb-0.5 text-sm text-zinc-500">avg</span>
+                  <span className="pb-0.5 text-sm text-zinc-500">% present</span>
                 </div>
-                <p className="mt-2 text-sm text-zinc-500">
-                  <Num>{String(detailPresentPct)}</Num>% present
+                <p className="mt-2 text-sm text-transparent" aria-hidden>
+                  &nbsp;
                 </p>
               </div>
             </div>
@@ -1209,7 +1184,7 @@ export function Dashboard({
                 ))}
               </div>
             </LayoutGroup>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               {metrics.map((metric) => (
                 <Card
                   key={metric.label}

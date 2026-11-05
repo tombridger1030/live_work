@@ -129,8 +129,8 @@ describe("the 50/20/30 split and the daily hours bar", () => {
   test("missed hours don't roll forward: Friday's bar is the same after an empty week", () => {
     const empty = build("2026-11-06", [], [["2026-10-30", 9.9]]);
     const full = build("2026-11-06", [], [["2026-10-30", 9.9], ["2026-11-02", 9], ["2026-11-03", 9]]);
-    expect(dayOf(empty, "2026-11-06").targets?.hours).toBe(10.8);
-    expect(dayOf(full, "2026-11-06").targets?.hours).toBe(10.8);
+    expect(dayOf(empty, "2026-11-06").targets?.hours).toBe(10.9);
+    expect(dayOf(full, "2026-11-06").targets?.hours).toBe(10.9);
   });
 
   test("the bar stays within an hour of the best day on record", () => {
@@ -138,9 +138,28 @@ describe("the 50/20/30 split and the daily hours bar", () => {
     expect(dayOf(data, "2026-11-06").targets?.hours).toBe(8);
   });
 
-  test("a week's code points follow its weekdays with a merged PR", () => {
+  test("a week's code points follow its days with a merged PR, weekends included", () => {
     const data = build("2026-11-08", [entry("2026-11-02", 1), entry("2026-11-03", 1), entry("2026-11-07", 3)], []);
     const week = data.weeks.find((candidate) => candidate.weekStart === "2026-11-02")!;
-    expect(week.scoreParts.code).toBe(8);
+    expect(week.scoreParts.code).toBe(9);
+  });
+});
+
+describe("no days off, just short weekends", () => {
+  const build = (today: string) =>
+    assembleLedger(dayRange("2026-10-26", "2026-11-15"), new Map(), new Map([["2026-10-30", 20], ["2026-11-07", 3]]), today, "2026-10-26");
+  const data = build("2026-11-08");
+  const dayOf = (day: string) => data.days.find((candidate) => candidate.day === day)!;
+
+  test("a weekend from Nov 2 has a score and half a weekday's hours", () => {
+    expect(dayOf("2026-11-07").dailyValue).not.toBeNull();
+    expect(dayOf("2026-11-07").targets?.hours).toBe(5.9);
+    expect(dayOf("2026-11-08").targets?.hours).toBe(5.9);
+    expect(dayOf("2026-11-06").targets?.hours).toBe(11.7);
+  });
+
+  test("a weekend before Nov 2 stays unscored", () => {
+    expect(dayOf("2026-11-01").dailyValue).toBeNull();
+    expect(dayOf("2026-11-01").targets).toBeNull();
   });
 });

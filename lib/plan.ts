@@ -40,6 +40,8 @@ export type VoiceReview = {
   day: string;
   at: string;
   transcript: string;
+  /** False when no local model drafted tomorrow, so only the transcript exists. */
+  planned: boolean;
   wentWrong: string;
   changesTomorrow: string;
   proposals: VoiceProposal[];
@@ -47,7 +49,7 @@ export type VoiceReview = {
   applied: boolean;
 };
 
-export type TimelapseAction = "start" | "stop" | "confirm";
+export type TimelapseAction = "auto" | "start" | "stop" | "confirm";
 
 /** The day's recording switch. Only ever one; a new day's Start replaces it. */
 export type TimelapseRun = { day: string; startedAt: string; confirmedAt: string | null; stoppedAt: string | null };
@@ -61,8 +63,10 @@ export type PlanDoc = {
   wakeToDeskMinutes: number;
   timelapse: TimelapseRun | null;
   reviews: Record<string, VoiceReview>;
-  /** Paid model calls for voice notes, per day, to cap the cost. */
+  /** Notes queued per day, capped so a stuck page can't flood the Mac. */
   voiceUse: { day: string; count: number } | null;
+  /** The recording waiting for the Mac to transcribe it. */
+  voiceJob: { day: string; at: string; failed: boolean } | null;
 };
 
 export type PlanChange =
@@ -72,7 +76,8 @@ export type PlanChange =
   | { op: "start"; blockId: string }
   | { op: "stop" }
   | { op: "timelapse"; action: TimelapseAction }
-  | { op: "countVoice" }
+  | { op: "queueVoice" }
+  | { op: "failVoice" }
   | { op: "saveReview"; review: VoiceReview }
   | { op: "applyReview"; day: string };
 
@@ -80,7 +85,7 @@ export type PlanChange =
 export class PlanRuleError extends Error {}
 
 export function emptyPlanDoc(): PlanDoc {
-  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES, timelapse: null, reviews: {}, voiceUse: null };
+  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES, timelapse: null, reviews: {}, voiceUse: null, voiceJob: null };
 }
 
 function isDayKey(value: unknown): value is string {
@@ -167,6 +172,7 @@ export function parsePlanDoc(value: unknown): PlanDoc {
     timelapse: isRecord(value.timelapse) ? (value.timelapse as TimelapseRun) : null,
     reviews: isRecord(value.reviews) ? (value.reviews as PlanDoc["reviews"]) : {},
     voiceUse: isRecord(value.voiceUse) ? (value.voiceUse as PlanDoc["voiceUse"]) : null,
+    voiceJob: isRecord(value.voiceJob) ? (value.voiceJob as PlanDoc["voiceJob"]) : null,
   };
 }
 
@@ -231,13 +237,15 @@ export function applyPlanChange(doc: PlanDoc, change: PlanChange, today: string,
       return finishRun(doc, nowIso);
     case "timelapse":
       return { ...doc, timelapse: nextTimelapse(doc.timelapse, change.action, today, nowIso) };
-    case "countVoice": {
+    case "queueVoice": {
       const used = doc.voiceUse?.day === today ? doc.voiceUse.count : 0;
       if (used >= MAX_VOICE_NOTES_PER_DAY) throw new PlanRuleError("That's enough voice notes for today. Try again tomorrow.");
-      return { ...doc, voiceUse: { day: today, count: used + 1 } };
+      return { ...doc, voiceUse: { day: today, count: used + 1 }, voiceJob: { day: today, at: nowIso, failed: false } };
     }
+    case "failVoice":
+      return { ...doc, voiceJob: doc.voiceJob && { ...doc.voiceJob, failed: true } };
     case "saveReview":
-      return { ...doc, reviews: { ...doc.reviews, [change.review.day]: change.review } };
+      return { ...doc, reviews: { ...doc.reviews, [change.review.day]: change.review }, voiceJob: null };
     case "applyReview": {
       const review = doc.reviews[change.day];
       if (!review) throw new PlanRuleError("That voice note is gone.");
@@ -256,6 +264,9 @@ export function applyPlanChange(doc: PlanDoc, change: PlanChange, today: string,
 function nextTimelapse(current: TimelapseRun | null, action: TimelapseAction, today: string, nowIso: string): TimelapseRun | null {
   const running = current && current.day === today && !current.stoppedAt ? current : null;
   switch (action) {
+    case "auto":
+      // The day's first check-in starts it once. Ending it means it stays ended today.
+      return current?.day === today ? current : { day: today, startedAt: nowIso, confirmedAt: null, stoppedAt: null };
     case "start":
       // Pressing Start twice doesn't restart the clock.
       return running ?? { day: today, startedAt: nowIso, confirmedAt: null, stoppedAt: null };
@@ -270,10 +281,15 @@ function nextTimelapse(current: TimelapseRun | null, action: TimelapseAction, to
  * Whether the timelapse should be recording right now. A run belongs to the day it
  * started, so one nobody stopped ends itself at midnight and the camera goes off.
  */
-export function timelapseStatus(doc: PlanDoc, today: string): { running: boolean; confirmed: boolean; startedAt: string | null } {
+export function timelapseStatus(doc: PlanDoc, today: string): { running: boolean; confirmed: boolean; ended: boolean; startedAt: string | null } {
   const run = doc.timelapse;
   const running = Boolean(run && run.day === today && !run.stoppedAt);
-  return { running, confirmed: running && Boolean(run?.confirmedAt), startedAt: running && run ? run.startedAt : null };
+  return {
+    running,
+    confirmed: running && Boolean(run?.confirmedAt),
+    ended: Boolean(run && run.day === today && run.stoppedAt),
+    startedAt: running && run ? run.startedAt : null,
+  };
 }
 
 /** The seven day keys of the Monday-start week beginning at `weekStart`. */

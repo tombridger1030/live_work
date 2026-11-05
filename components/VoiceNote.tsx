@@ -7,6 +7,8 @@ import { formatClock, type PlanDoc, type VoiceReview } from "@/lib/plan";
 
 const MAX_SECONDS = 180;
 const SAMPLE_RATE = 12_000;
+const WAIT_POLL_MS = 3000;
+const WAIT_FOR_MAC_MS = 5 * 60_000;
 
 /** A mono 16-bit WAV at 12 kHz: every browser can make it and the model can read it. */
 async function toWav(recording: Blob): Promise<Blob> {
@@ -87,6 +89,30 @@ export function VoiceNote({
     [],
   );
 
+  /** Watches for the note the Mac sends back. If the page closes first, it's there next time. */
+  async function waitForMac() {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < WAIT_FOR_MAC_MS) {
+      await new Promise((done) => setTimeout(done, WAIT_POLL_MS));
+      const response = await fetch("/api/plan/voice");
+      if (!response.ok) continue;
+      const { doc } = (await response.json()) as { doc: PlanDoc };
+      if (!doc.voiceJob) {
+        onSaved(doc);
+        return;
+      }
+      if (doc.voiceJob.failed) {
+        onSaved(doc);
+        throw new Error(
+          "Your Mac couldn't make out that recording. Try again.",
+        );
+      }
+    }
+    throw new Error(
+      "Your Mac hasn't picked this up yet. It's saved, and the note appears here once your Mac is awake.",
+    );
+  }
+
   async function send(recording: Blob) {
     setState("thinking");
     try {
@@ -102,6 +128,7 @@ export function VoiceNote({
       if (!response.ok || !body.doc)
         throw new Error(body.error ?? "That didn't save. Try again.");
       onSaved(body.doc);
+      await waitForMac();
     } catch (error) {
       setProblem(
         error instanceof Error ? error.message : "That didn't save. Try again.",
@@ -154,7 +181,7 @@ export function VoiceNote({
         >
           <Mic className="size-3.5" aria-hidden />{" "}
           {state === "thinking"
-            ? "Listening back…"
+            ? "Transcribing on your Mac…"
             : review
               ? "Talk again"
               : "Talk through your day"}
@@ -181,6 +208,12 @@ export function VoiceNote({
               <p className="text-xs text-zinc-500">What changes tomorrow</p>
               <p className="text-zinc-100">{review.changesTomorrow}</p>
             </div>
+          ) : null}
+          {!review.planned ? (
+            <p className="text-xs leading-5 text-amber-200/80">
+              Your words are saved. Drafting tomorrow from them needs a local AI
+              model, which isn't installed on your Mac yet.
+            </p>
           ) : null}
           {review.proposals.length > 0 ? (
             <div>
