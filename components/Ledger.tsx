@@ -20,9 +20,8 @@ import { Num } from "@/components/Num";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { clampDailyCount, type ManualCountField } from "@/lib/ledger-fields";
 import {
-  GOALS_POINTS,
-  HOURS_POINTS,
   reassembleLedger,
+  scoreWeights,
 } from "@/lib/ledger";
 import type { LedgerData, LedgerDayPatch } from "@/lib/ledger";
 import { sendLines } from "@/lib/ledger-ui";
@@ -316,15 +315,25 @@ export function Ledger({ data, mirror }: LedgerProps) {
           </div>
           {selectedDayData.scoreParts ? (
             <p className="mt-1.5 text-[11px] tabular-nums text-zinc-500">
-              Goals{" "}
+              Outreach{" "}
               <span className="text-zinc-300">
                 {selectedDayData.scoreParts.goals}
               </span>{" "}
-              of {GOALS_POINTS} · Hours{" "}
+              of {scoreWeights(selectedDayData.day).goals}
+              {scoreWeights(selectedDayData.day).code > 0 ? (
+                <>
+                  {" · "}Code{" "}
+                  <span className="text-zinc-300">
+                    {selectedDayData.scoreParts.code ?? 0}
+                  </span>{" "}
+                  of {scoreWeights(selectedDayData.day).code}
+                </>
+              ) : null}
+              {" · "}Hours{" "}
               <span className="text-zinc-300">
                 {selectedDayData.scoreParts.hours}
               </span>{" "}
-              of {HOURS_POINTS}
+              of {scoreWeights(selectedDayData.day).hours}
             </p>
           ) : null}
           {selectedDayData.sends && selectedDayData.targets ? (

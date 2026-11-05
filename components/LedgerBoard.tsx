@@ -3,7 +3,7 @@
 import { Pencil } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { LedgerData, LedgerDay } from "@/lib/ledger";
+import { scoreWeights, type LedgerData, type LedgerDay } from "@/lib/ledger";
 import { shiftDay } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
@@ -43,6 +43,7 @@ function Stat({ label, value, of, pct }: { label: string; value: string; of: str
 }
 
 function DayPanel({ day, onEdit }: { day: LedgerDay; onEdit: () => void }) {
+  const weights = scoreWeights(day.day);
   return (
     <section className="flex min-w-0 flex-col rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4">
       <p className="text-sm font-medium text-zinc-100">{day.weekdayLabel}, {day.label}</p>
@@ -58,8 +59,9 @@ function DayPanel({ day, onEdit }: { day: LedgerDay; onEdit: () => void }) {
       <dl className="mt-3 space-y-2 text-xs">
         {day.scoreParts ? (
           <>
-            <div className="flex justify-between gap-2"><dt className="text-zinc-400">Outreach</dt><dd className="font-mono tabular-nums text-zinc-100">{day.scoreParts.goals} of 70</dd></div>
-            <div className="flex justify-between gap-2"><dt className="text-zinc-400">Hours</dt><dd className="font-mono tabular-nums text-zinc-100">{day.scoreParts.hours} of 30</dd></div>
+            <div className="flex justify-between gap-2"><dt className="text-zinc-400">Outreach</dt><dd className="font-mono tabular-nums text-zinc-100">{day.scoreParts.goals} of {weights.goals}</dd></div>
+            {weights.code > 0 ? <div className="flex justify-between gap-2"><dt className="text-zinc-400">Code</dt><dd className="font-mono tabular-nums text-zinc-100">{day.scoreParts.code ?? 0} of {weights.code}</dd></div> : null}
+            <div className="flex justify-between gap-2"><dt className="text-zinc-400">Hours</dt><dd className="font-mono tabular-nums text-zinc-100">{day.scoreParts.hours} of {weights.hours}</dd></div>
           </>
         ) : null}
         <div className="flex justify-between gap-2"><dt className="text-zinc-400">At desk</dt><dd className="font-mono tabular-nums text-zinc-100">{formatHours(day.creditedHours)} h</dd></div>

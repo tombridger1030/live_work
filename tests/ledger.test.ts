@@ -93,3 +93,54 @@ describe("the decided 70 hour goal", () => {
     expect(resolveWeeklyGoal("2026-10-26", saved).hours).toBe(60);
   });
 });
+
+describe("the 50/20/30 split and the daily hours bar", () => {
+  const entry = (day: string, merges: number, connectionRequests = 0) =>
+    [day, { day, merges, commits: merges, connectionRequests }] as [string, LedgerEntry];
+  const build = (today: string, entries: [string, LedgerEntry][], hours: [string, number][]) =>
+    assembleLedger(dayRange("2026-10-26", "2026-11-15"), new Map(entries), new Map(hours), today, "2026-10-26");
+  const dayOf = (data: ReturnType<typeof build>, day: string) => data.days.find((candidate) => candidate.day === day)!;
+
+  test("any merged PR earns all 20 code points, however many", () => {
+    const data = build("2026-11-05", [entry("2026-11-03", 2), entry("2026-11-04", 67), entry("2026-11-05", 0)], []);
+    expect(dayOf(data, "2026-11-03").scoreParts?.code).toBe(20);
+    expect(dayOf(data, "2026-11-04").scoreParts?.code).toBe(20);
+    expect(dayOf(data, "2026-11-05").scoreParts?.code).toBe(0);
+  });
+
+  test("the parts always add up to the day's score", () => {
+    const data = build("2026-11-05", [entry("2026-11-04", 1, 5)], [["2026-11-04", 6]]);
+    const day = dayOf(data, "2026-11-04");
+    expect(day.dailyValue).toBe(day.scoreParts!.goals + day.scoreParts!.code! + day.scoreParts!.hours);
+  });
+
+  test("a perfect outreach day is worth 50, not 70, and hours stay worth 30", () => {
+    const data = build("2026-11-05", [entry("2026-11-04", 0, 1000)], [["2026-11-04", 12]]);
+    expect(dayOf(data, "2026-11-04").scoreParts).toEqual({ goals: 50, code: 0, hours: 30 });
+  });
+
+  test("days before the split keep the score they earned", () => {
+    const data = build("2026-11-05", [entry("2026-10-30", 5, 1000)], [["2026-10-30", 12]]);
+    const parts = dayOf(data, "2026-10-30").scoreParts!;
+    expect(parts.goals).toBe(70);
+    expect(parts.code).toBeUndefined();
+  });
+
+  test("missed hours don't roll forward: Friday's bar is the same after an empty week", () => {
+    const empty = build("2026-11-06", [], [["2026-10-30", 9.9]]);
+    const full = build("2026-11-06", [], [["2026-10-30", 9.9], ["2026-11-02", 9], ["2026-11-03", 9]]);
+    expect(dayOf(empty, "2026-11-06").targets?.hours).toBe(10.8);
+    expect(dayOf(full, "2026-11-06").targets?.hours).toBe(10.8);
+  });
+
+  test("the bar stays within an hour of the best day on record", () => {
+    const data = build("2026-11-06", [], [["2026-10-30", 7]]);
+    expect(dayOf(data, "2026-11-06").targets?.hours).toBe(8);
+  });
+
+  test("a week's code points follow its weekdays with a merged PR", () => {
+    const data = build("2026-11-08", [entry("2026-11-02", 1), entry("2026-11-03", 1), entry("2026-11-07", 3)], []);
+    const week = data.weeks.find((candidate) => candidate.weekStart === "2026-11-02")!;
+    expect(week.scoreParts.code).toBe(8);
+  });
+});

@@ -7,8 +7,8 @@ import { shiftDay } from "@/lib/time";
  * midnight in the app's time zone; days are YYYY-MM-DD keys.
  */
 
-export const PLAN_DAY_START = 6 * 60;
-export const PLAN_DAY_END = 23 * 60;
+export const PLAN_DAY_START = 5 * 60;
+export const PLAN_DAY_END = 24 * 60;
 export const PLAN_SNAP_MINUTES = 15;
 const DEFAULT_WAKE_TO_DESK_MINUTES = 60;
 const MAX_TITLE_LENGTH = 120;

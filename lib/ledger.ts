@@ -12,6 +12,7 @@ import {
 } from "@/lib/outreach-funnel";
 import {
   catchUpBar,
+  dailyHoursBar,
   countsEmails,
   dailyOutreachBar,
   isWeekday,
@@ -214,13 +215,31 @@ export function creditedHours(deskHours: number, awayMinutes: number): number {
 export const GOALS_POINTS = 70;
 export const HOURS_POINTS = 30;
 
+// The owner's split from this day on (2026-11-04). Days before it keep the score
+// they earned: scores are derived, and history is never re-graded.
+const OUTREACH_CODE_HOURS_FROM_DAY = "2026-11-02";
+const OUTREACH_POINTS = 50;
+const CODE_POINTS = 20;
+
+/** The points each part of a score is worth on a given day. */
+export function scoreWeights(day: string): { goals: number; code: number; hours: number } {
+  return day >= OUTREACH_CODE_HOURS_FROM_DAY
+    ? { goals: OUTREACH_POINTS, code: CODE_POINTS, hours: HOURS_POINTS }
+    : { goals: GOALS_POINTS, code: 0, hours: HOURS_POINTS };
+}
+
 // Emails are bonus on a week whose goal asks for none: this many points per
 // email, up to EMAIL_BONUS_MAX_POINTS on top of the week's 100.
 export const EMAIL_BONUS_POINTS_PER_EMAIL = 1;
 export const EMAIL_BONUS_MAX_POINTS = 10;
 
 /** A weekday's score in its two whole-number parts; they always add up to the total. */
-export type ScoreParts = { goals: number; hours: number };
+export type ScoreParts = { goals: number; hours: number; code?: number };
+
+/** A score's total. `code` is absent on days before code earned points. */
+export function scoreTotal(parts: ScoreParts): number {
+  return parts.goals + (parts.code ?? 0) + parts.hours;
+}
 
 /** One kind of send a weekday requires. Invariant: 0 <= done <= required. */
 export type SendProgress = { required: number; done: number };
@@ -312,15 +331,20 @@ function scoreSends(
   hours: number,
   hoursBar: number,
   pace?: HoursPace,
+  // From the split on, code is yes or no: any merged PR earns all its points, so
+  // 2 PRs and 67 PRs score the same.
+  code?: { day: string; merges: number },
 ): ScoreParts {
   const kinds = Object.values(sends);
   const required = kinds.reduce((sum, send) => sum + send.required, 0);
   const done = kinds.reduce((sum, send) => sum + send.done, 0);
   const goalsPct = required > 0 ? done / required : 1;
+  const weights = code ? scoreWeights(code.day) : { goals: GOALS_POINTS, code: 0, hours: HOURS_POINTS };
   return {
-    goals: Math.round(GOALS_POINTS * goalsPct),
+    goals: Math.round(weights.goals * goalsPct),
+    ...(weights.code > 0 ? { code: code && code.merges > 0 ? weights.code : 0 } : {}),
     hours: Math.round(
-      HOURS_POINTS * (pace?.progress ?? hoursProgress(hours, hoursBar)),
+      weights.hours * (pace?.progress ?? hoursProgress(hours, hoursBar)),
     ),
   };
 }
@@ -380,6 +404,9 @@ export function weeklyProgress(
   tally: OutreachTally,
   hours: number,
   targets: WeeklyTargets = DEFAULT_WEEKLY_TARGETS,
+  // From the split on, code earns its points by the share of the week's five
+  // weekdays with a merged PR.
+  code?: { weekStart: string; weekdaysWithMerge: number },
 ) {
   const outreachPct = outreachProgress(tally, targets.outreach);
   const hoursPct = hoursProgress(hours, targets.hours);
@@ -389,11 +416,13 @@ export function weeklyProgress(
         EMAIL_BONUS_MAX_POINTS,
         EMAIL_BONUS_POINTS_PER_EMAIL * tally.emails,
       );
+  const weights = code ? scoreWeights(code.weekStart) : { goals: GOALS_POINTS, code: 0, hours: HOURS_POINTS };
   const scoreParts: ScoreParts = {
-    goals: Math.round(GOALS_POINTS * outreachPct),
-    hours: Math.round(HOURS_POINTS * hoursPct),
+    goals: Math.round(weights.goals * outreachPct),
+    ...(weights.code > 0 && code ? { code: Math.round((weights.code * Math.min(5, code.weekdaysWithMerge)) / 5) } : {}),
+    hours: Math.round(weights.hours * hoursPct),
   };
-  const baseValue = scoreParts.goals + scoreParts.hours;
+  const baseValue = scoreTotal(scoreParts);
   return {
     outreachPct,
     hoursPct,
@@ -472,13 +501,18 @@ function dayBars(
   loggedEarlier: OutreachTally,
   hoursEarlier: number,
   day: string,
+  bestDayEarlier: number,
 ): DailyTargets {
+  const outreach = dailyOutreachBar(weekly.outreach, loggedEarlier, day);
+  if (day >= OUTREACH_CODE_HOURS_FROM_DAY) {
+    return { outreach, hours: dailyHoursBar(weekly.hours, day, bestDayEarlier) };
+  }
   const hours = catchUpBar(weekly.hours, hoursEarlier, day, {
     decimals: 1,
     plan: "week",
   });
   return {
-    outreach: dailyOutreachBar(weekly.outreach, loggedEarlier, day),
+    outreach,
     hours: isWeekday(day) ? hours : Math.min(hours, scoringHoursPerDay),
   };
 }
@@ -522,6 +556,7 @@ function weekendPlan(
   todayBars: DailyTargets,
   todayLogged: OutreachTally,
   todayHours: number,
+  bestDayEarlier: number,
 ): WeekendPlanDay[] {
   let logged = addTally(
     loggedEarlier,
@@ -534,7 +569,7 @@ function weekendPlan(
     weekStartForDay(day) === weekStartForDay(today);
     day = shiftDay(day, 1)
   ) {
-    const bars = dayBars(weekly, logged, hours, day);
+    const bars = dayBars(weekly, logged, hours, day, bestDayEarlier);
     if (!isWeekday(day)) {
       plan.push({
         day,
@@ -604,6 +639,7 @@ export function assembleLedger(
 
   let loggedEarlier = ZERO_TALLY;
   let hoursEarlier = 0;
+  let bestDayEarlier = 0;
   let tallyWeek: string | null = null;
   const ledgerDays: LedgerDay[] = facts.map((fact, position) => {
     const { day, inRange, entry } = fact;
@@ -620,7 +656,7 @@ export function assembleLedger(
     const hours = inRange ? (hoursByDay.get(day) ?? 0) : 0;
     const credited = creditedHours(hours, counts.awayMinutes);
     const weekly = weeklyTargetsFor(day);
-    const bars = dayBars(weekly, loggedEarlier, hoursEarlier, day);
+    const bars = dayBars(weekly, loggedEarlier, hoursEarlier, day, bestDayEarlier);
     const targets = isWeekday(day) ? bars : null;
     const tally = outreachTally(counts);
     const plan =
@@ -633,10 +669,12 @@ export function assembleLedger(
             bars,
             tally,
             credited,
+            bestDayEarlier,
           )
         : [];
     loggedEarlier = addTally(loggedEarlier, tally);
     hoursEarlier += credited;
+    bestDayEarlier = Math.max(bestDayEarlier, credited);
     const due = inRange ? dueToday(facts, position, splitStart) : null;
     // Padding days inside a week (before the data, or after today) have bars
     // but nothing logged: no sends, and a zero score.
@@ -652,8 +690,8 @@ export function assembleLedger(
       targets === null
         ? null
         : sends === null
-          ? { goals: 0, hours: 0 }
-          : scoreSends(sends, credited, targets.hours, hoursPace);
+          ? { goals: 0, hours: 0, ...(scoreWeights(day).code > 0 ? { code: 0 } : {}) }
+          : scoreSends(sends, credited, targets.hours, hoursPace, { day, merges: entry?.merges ?? 0 });
     return {
       ...counts,
       day,
@@ -677,7 +715,7 @@ export function assembleLedger(
       due,
       sends,
       dailyValue:
-        scoreParts === null ? null : scoreParts.goals + scoreParts.hours,
+        scoreParts === null ? null : scoreTotal(scoreParts),
       scoreParts,
       active: inRange && isActiveDay(counts, credited),
     };
@@ -804,7 +842,10 @@ function buildWeek(weekDays: LedgerDay[], goal: WeeklyTargets): LedgerWeek {
   const merges = elapsedDays.reduce((sum, d) => sum + d.merges, 0);
   const startLabel = weekDays[0].label;
   const endLabel = weekDays[weekDays.length - 1].label;
-  const progress = weeklyProgress(outreachTally(counts), credited, goal);
+  const progress = weeklyProgress(outreachTally(counts), credited, goal, {
+    weekStart: weekDays[0].day,
+    weekdaysWithMerge: elapsedDays.filter((d) => d.targets !== null && d.merges > 0).length,
+  });
   return {
     weekStart: weekDays[0].day,
     weekEnd: weekDays[weekDays.length - 1].day,
