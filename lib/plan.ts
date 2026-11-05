@@ -31,6 +31,11 @@ export type PlanBlock = {
 export type TimerRun = { blockId: string; startedAt: string };
 export type FinishedRun = { startedAt: string; stoppedAt: string };
 
+export type TimelapseAction = "start" | "stop" | "confirm";
+
+/** The day's recording switch. Only ever one; a new day's Start replaces it. */
+export type TimelapseRun = { day: string; startedAt: string; confirmedAt: string | null; stoppedAt: string | null };
+
 export type PlanDoc = {
   blocks: PlanBlock[];
   /** A day appears here only once the owner corrects it; it then replaces what Tally worked out. */
@@ -38,6 +43,7 @@ export type PlanDoc = {
   run: TimerRun | null;
   finished: Record<string, FinishedRun>;
   wakeToDeskMinutes: number;
+  timelapse: TimelapseRun | null;
 };
 
 export type PlanChange =
@@ -45,13 +51,14 @@ export type PlanChange =
   | { op: "delete"; id: string }
   | { op: "setActuals"; day: string; blocks: PlanBlock[] }
   | { op: "start"; blockId: string }
-  | { op: "stop" };
+  | { op: "stop" }
+  | { op: "timelapse"; action: TimelapseAction };
 
 /** A well-formed change the plan's rules refuse. Its message is safe to show the owner. */
 export class PlanRuleError extends Error {}
 
 export function emptyPlanDoc(): PlanDoc {
-  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES };
+  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES, timelapse: null };
 }
 
 function isDayKey(value: unknown): value is string {
@@ -131,6 +138,8 @@ export function parsePlanDoc(value: unknown): PlanDoc {
     run: run === null ? null : { blockId: run.blockId as string, startedAt: run.startedAt as string },
     finished: value.finished as PlanDoc["finished"],
     wakeToDeskMinutes,
+    // Absent on documents saved before the timelapse switch existed.
+    timelapse: isRecord(value.timelapse) ? (value.timelapse as TimelapseRun) : null,
   };
 }
 
@@ -193,7 +202,32 @@ export function applyPlanChange(doc: PlanDoc, change: PlanChange, today: string,
     }
     case "stop":
       return finishRun(doc, nowIso);
+    case "timelapse":
+      return { ...doc, timelapse: nextTimelapse(doc.timelapse, change.action, today, nowIso) };
   }
+}
+
+function nextTimelapse(current: TimelapseRun | null, action: TimelapseAction, today: string, nowIso: string): TimelapseRun | null {
+  const running = current && current.day === today && !current.stoppedAt ? current : null;
+  switch (action) {
+    case "start":
+      // Pressing Start twice doesn't restart the clock.
+      return running ?? { day: today, startedAt: nowIso, confirmedAt: null, stoppedAt: null };
+    case "stop":
+      return running ? { ...running, stoppedAt: nowIso } : current;
+    case "confirm":
+      return running ? { ...running, confirmedAt: running.confirmedAt ?? nowIso } : current;
+  }
+}
+
+/**
+ * Whether the timelapse should be recording right now. A run belongs to the day it
+ * started, so one nobody stopped ends itself at midnight and the camera goes off.
+ */
+export function timelapseStatus(doc: PlanDoc, today: string): { running: boolean; confirmed: boolean; startedAt: string | null } {
+  const run = doc.timelapse;
+  const running = Boolean(run && run.day === today && !run.stoppedAt);
+  return { running, confirmed: running && Boolean(run?.confirmedAt), startedAt: running && run ? run.startedAt : null };
 }
 
 /** The seven day keys of the Monday-start week beginning at `weekStart`. */

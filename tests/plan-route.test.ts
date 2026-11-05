@@ -6,6 +6,8 @@ import { GET as signInGet, POST as signInPost } from "@/app/api/plan/sign-in/rou
 import { createOwnerSessionToken, createSignInCode, isOwnerReadAuthorized, isSignInCodeValid, OWNER_SESSION_COOKIE } from "@/lib/auth";
 import { mirrorLatestId } from "@/lib/mirror";
 import { shouldReloadForLatestSnapshot } from "@/lib/return-refresh";
+import { GET as timelapseGet, POST as timelapsePost } from "@/app/api/plan/timelapse/route";
+import { emptyPlanDoc, parsePlanDoc, timelapseStatus } from "@/lib/plan";
 import { middleware } from "@/middleware";
 import { NextRequest } from "next/server";
 import { localDayKey, shiftDay } from "@/lib/time";
@@ -198,4 +200,53 @@ test("the dashboard doesn't reload forever while the owner is away", () => {
     captureHealth: { lastImageId: "older-photo" },
   } as unknown as Parameters<typeof mirrorLatestId>[0];
   expect(shouldReloadForLatestSnapshot("away-check-in", mirrorLatestId(snapshot))).toBe(false);
+});
+
+describe("the timelapse switch", () => {
+  const app = { authorization: `Bearer ${APP_TOKEN}` };
+  const browser = () => ({ cookie: cookie(), origin: "https://example.test" });
+  const call = (action: string, headers: Record<string, string>) =>
+    timelapsePost(new Request("https://example.test/api/plan/timelapse", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ action }) }));
+  const read = async (headers: Record<string, string>) =>
+    (await (await timelapseGet(new Request("https://example.test/api/plan/timelapse", { headers }))).json()) as { running: boolean; confirmed: boolean; startedAt: string | null };
+
+  test("nobody without a session or the token can read or press it", async () => {
+    expect((await timelapseGet(new Request("https://example.test/api/plan/timelapse"))).status).toBe(401);
+    expect((await call("start", {})).status).toBe(401);
+    expect((await call("start", { authorization: `Bearer ${SECRET}` })).status).toBe(401);
+  });
+
+  test("Start asks for recording; it only says recording once the Mac has a frame", async () => {
+    expect((await call("start", browser())).status).toBe(200);
+    expect(await read(app)).toMatchObject({ running: true, confirmed: false });
+    expect((await call("confirm", app)).status).toBe(200);
+    expect(await read(browser())).toMatchObject({ running: true, confirmed: true });
+  });
+
+  test("only the Mac can confirm: a browser can't fake a recording", async () => {
+    expect((await call("confirm", browser())).status).toBe(401);
+  });
+
+  test("pressing Start twice keeps the first start time", async () => {
+    const first = (await read(app)).startedAt;
+    await call("start", browser());
+    expect((await read(app)).startedAt).toBe(first);
+  });
+
+  test("Stop turns it off, and malformed actions are refused", async () => {
+    expect((await call("stop", browser())).status).toBe(200);
+    expect(await read(app)).toMatchObject({ running: false, confirmed: false, startedAt: null });
+    expect((await call("wipe", browser())).status).toBe(400);
+  });
+
+  test("a run nobody stopped ends itself at midnight", () => {
+    const doc = { ...emptyPlanDoc(), timelapse: { day: "2026-11-04", startedAt: "x", confirmedAt: "y", stoppedAt: null } };
+    expect(timelapseStatus(doc, "2026-11-04").running).toBe(true);
+    expect(timelapseStatus(doc, "2026-11-05").running).toBe(false);
+  });
+
+  test("a plan saved before the switch existed still loads", () => {
+    const { timelapse: _dropped, ...old } = emptyPlanDoc();
+    expect(parsePlanDoc(old).timelapse).toBeNull();
+  });
 });

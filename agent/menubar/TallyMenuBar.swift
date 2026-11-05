@@ -173,10 +173,6 @@ final class Controller: NSObject, NSMenuDelegate {
     }.resume()
   }
 
-  @objc func openToday() {
-    runFilm(["export", "today", "16:9"]) { NSWorkspace.shared.open($0) }
-  }
-
   @objc func exportFilm(_ sender: NSMenuItem) {
     guard let choice = sender.representedObject as? [String] else { return }
     runFilm(["export", choice[0], choice[1]]) { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
@@ -356,7 +352,6 @@ final class Controller: NSObject, NSMenuDelegate {
     }
     if !online { add("Offline. Your time is kept and sends when you're back.", nil, "") }
     menu.addItem(.separator())
-    add(filmBusy ? "Making your film…" : "Today's timelapse", filmBusy ? nil : #selector(openToday), "")
     let exportItem = NSMenuItem(title: "Export film", action: nil, keyEquivalent: "")
     let exports = NSMenu()
     for (label, range) in [("Today", "today"), ("This week", "week"), ("Two months", "push")] {

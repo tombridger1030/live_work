@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Tally5 } from "lucide-react";
 import { appQuick } from "@/components/MotionPrimitives";
+import { TimelapseControl } from "@/components/TimelapseControl";
 import { cn } from "@/lib/utils";
 
 const publicItems = [
@@ -71,6 +72,7 @@ export function TopNav({ owner = false }: { owner?: boolean }) {
               </Link>
             );
           })}
+          {owner ? <TimelapseControl /> : null}
         </div>
       </LayoutGroup>
     </nav>
