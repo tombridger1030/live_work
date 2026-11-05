@@ -5,12 +5,12 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { appQuick, motionTransition } from "@/components/MotionPrimitives";
 
-// Surface order for directional transitions: tally on the left, ledger on the
-// right. Visiting ledger swishes in from the right; coming back swishes from the
-// left — so the motion mirrors where the page lives in the nav.
-const ORDER = ["/", "/ledger"];
+// Surface order for directional transitions, left to right as in the nav: tally,
+// plan, ledger. Moving right swishes in from the right, and back from the left,
+// so the motion mirrors where each page lives.
 function surfaceIndex(pathname: string): number {
-  return pathname.startsWith("/ledger") ? 1 : 0;
+  if (pathname.startsWith("/ledger")) return 2;
+  return pathname.startsWith("/plan") ? 1 : 0;
 }
 
 // Module-scoped so the previous surface survives template remounts (Next mounts a
@@ -19,7 +19,7 @@ let previousPath: string | null = null;
 
 // Route transition: a quick horizontal swish, never a skeleton. Cached revisits
 // render instantly and just slide in; first loads hold the prior page until the
-// server is ready, then slide — no flash.
+// server is ready, then slide, so nothing flashes.
 export default function Template({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const prefersReducedMotion = useReducedMotion() ?? false;

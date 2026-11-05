@@ -1,0 +1,225 @@
+import { describe, expect, test } from "bun:test";
+import { tmpdir } from "node:os";
+import {
+  applyPlanChange, dayLandingHours, emptyPlanDoc, layoutLanes, localMinutes, nextBlock, parsePlanChange, parsePlanDoc,
+  PlanRuleError, wakeTime, weekDays, type PlanBlock, type PlanDoc,
+} from "@/lib/plan";
+import { assembleActuals, loggedSittings } from "@/lib/plan-actuals";
+import { createFilePlanStore, updatePlan, type PlanStore } from "@/lib/plan-store";
+
+const TODAY = "2026-11-04";
+const NOW = "2026-11-04T20:00:00.000Z";
+const block = (over: Partial<PlanBlock> = {}): PlanBlock => ({
+  id: "a", day: TODAY, start: 540, end: 600, title: "Outreach", kind: "work", timer: true, ...over,
+});
+const withBlocks = (...blocks: PlanBlock[]): PlanDoc => ({ ...emptyPlanDoc(), blocks });
+
+describe("past days are locked", () => {
+  test("a block can't be created, moved onto, moved off or deleted from a past day", () => {
+    const past = block({ id: "p", day: "2026-11-03" });
+    const doc = withBlocks(past);
+    expect(() => applyPlanChange(doc, { op: "upsert", block: block({ day: "2026-11-03", id: "new" }) }, TODAY, NOW)).toThrow(PlanRuleError);
+    expect(() => applyPlanChange(doc, { op: "upsert", block: { ...past, day: TODAY } }, TODAY, NOW)).toThrow(PlanRuleError);
+    expect(() => applyPlanChange(doc, { op: "delete", id: "p" }, TODAY, NOW)).toThrow(PlanRuleError);
+  });
+
+  test("today and later stay editable, including moving across days", () => {
+    const moved = applyPlanChange(withBlocks(block()), { op: "upsert", block: block({ day: "2026-11-06", start: 600, end: 690 }) }, TODAY, NOW);
+    expect(moved.blocks).toEqual([block({ day: "2026-11-06", start: 600, end: 690 })]);
+  });
+
+  test("drift can't be planned", () => {
+    expect(() => applyPlanChange(emptyPlanDoc(), { op: "upsert", block: block({ kind: "drift" }) }, TODAY, NOW)).toThrow(PlanRuleError);
+  });
+
+  test("what happened can be corrected for past days but not future ones", () => {
+    const corrected = [block({ id: "c", day: "2026-11-03" })];
+    expect(applyPlanChange(emptyPlanDoc(), { op: "setActuals", day: "2026-11-03", blocks: corrected }, TODAY, NOW).actuals["2026-11-03"]).toEqual(corrected);
+    expect(() => applyPlanChange(emptyPlanDoc(), { op: "setActuals", day: "2026-11-05", blocks: [] }, TODAY, NOW)).toThrow(PlanRuleError);
+  });
+
+  test("the input document is never mutated", () => {
+    const doc = withBlocks(block());
+    const before = structuredClone(doc);
+    applyPlanChange(doc, { op: "delete", id: "a" }, TODAY, NOW);
+    expect(doc).toEqual(before);
+  });
+});
+
+describe("timer", () => {
+  test("starting a block finishes whatever was running, with the server's times", () => {
+    const doc = withBlocks(block({ id: "a" }), block({ id: "b", start: 600, end: 660 }));
+    const first = applyPlanChange(doc, { op: "start", blockId: "a" }, TODAY, "2026-11-04T17:00:00.000Z");
+    const second = applyPlanChange(first, { op: "start", blockId: "b" }, TODAY, "2026-11-04T17:40:00.000Z");
+    expect(second.run).toEqual({ blockId: "b", startedAt: "2026-11-04T17:40:00.000Z" });
+    expect(second.finished.a).toEqual({ startedAt: "2026-11-04T17:00:00.000Z", stoppedAt: "2026-11-04T17:40:00.000Z" });
+  });
+
+  test("only today's named work blocks start", () => {
+    for (const bad of [block({ kind: "away" }), block({ title: "  " }), block({ day: "2026-11-05" })]) {
+      expect(() => applyPlanChange(withBlocks(bad), { op: "start", blockId: "a" }, TODAY, NOW)).toThrow(PlanRuleError);
+    }
+  });
+
+  test("stop with nothing running changes nothing, and deleting the running block ends the run unrecorded", () => {
+    expect(applyPlanChange(emptyPlanDoc(), { op: "stop" }, TODAY, NOW)).toEqual(emptyPlanDoc());
+    const running = applyPlanChange(withBlocks(block()), { op: "start", blockId: "a" }, TODAY, NOW);
+    const deleted = applyPlanChange(running, { op: "delete", id: "a" }, TODAY, NOW);
+    expect(deleted.run).toBeNull();
+    expect(deleted.finished).toEqual({});
+  });
+
+  test("Start offers the earliest unfinished block that isn't over, and a late start still gets a block in progress", () => {
+    const doc = { ...withBlocks(block({ id: "over", end: 560, start: 540 }), block({ id: "done", start: 600, end: 660 }), block({ id: "later", start: 700, end: 760 }), block({ id: "now", start: 570, end: 660 })), finished: { done: { startedAt: NOW, stoppedAt: NOW } } };
+    expect(nextBlock(doc, TODAY, 600)?.id).toBe("now");
+    expect(nextBlock(doc, TODAY, 800)).toBeNull();
+    expect(nextBlock(doc, "2026-11-05", 0)).toBeNull();
+  });
+});
+
+describe("where the week lands", () => {
+  const doc = withBlocks(
+    block({ id: "t1", start: 540, end: 600 }),
+    block({ id: "t2", start: 660, end: 780 }),
+    block({ id: "away", start: 780, end: 840, kind: "away" }),
+    block({ id: "f", day: "2026-11-05", start: 480, end: 600 }),
+  );
+
+  test("past counts logged only, future counts planned work only", () => {
+    expect(dayLandingHours(doc, "2026-11-03", TODAY, 720, 7.4)).toBe(7.4);
+    expect(dayLandingHours(doc, "2026-11-05", TODAY, 720, 0)).toBe(2);
+  });
+
+  test("today is logged plus the work still ahead; missed blocks don't count and away never does", () => {
+    expect(dayLandingHours(doc, TODAY, TODAY, 720, 1.5)).toBe(2.5);
+  });
+
+  test("wake time follows the day's first block of any kind", () => {
+    expect(wakeTime(doc, "2026-11-05")).toBe(420);
+    expect(wakeTime(doc, "2026-11-06")).toBeNull();
+  });
+
+  test("weeks have seven days across a month boundary", () => {
+    expect(weekDays("2026-11-30")).toEqual(["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]);
+  });
+});
+
+describe("lanes", () => {
+  test("touching blocks share a lane, overlapping ones split", () => {
+    const lanes = layoutLanes([{ id: "a", start: 0, end: 60 }, { id: "b", start: 60, end: 120 }, { id: "c", start: 200, end: 300 }, { id: "d", start: 250, end: 400 }]);
+    expect(lanes.get("a")).toEqual({ lane: 0, lanes: 1 });
+    expect(lanes.get("b")).toEqual({ lane: 0, lanes: 1 });
+    expect(lanes.get("c")).toEqual({ lane: 0, lanes: 2 });
+    expect(lanes.get("d")).toEqual({ lane: 1, lanes: 2 });
+  });
+});
+
+describe("parsing is strict", () => {
+  test.each([
+    [{ op: "upsert", block: block({ start: 100 }) }],
+    [{ op: "upsert", block: block({ end: 2000 }) }],
+    [{ op: "upsert", block: block({ start: 600, end: 600 }) }],
+    [{ op: "upsert", block: block({ day: "soon" }) }],
+    [{ op: "upsert", block: block({ title: "x".repeat(121) }) }],
+    [{ op: "setActuals", day: TODAY, blocks: [block({ day: "2026-11-01" })] }],
+    [{ op: "wipe" }],
+    [null],
+  ])("rejects %j", (value) => {
+    expect(() => parsePlanChange(value)).toThrow(TypeError);
+  });
+
+  test("a damaged stored document throws instead of reading as an empty plan", () => {
+    expect(() => parsePlanDoc({ blocks: "nope" })).toThrow(TypeError);
+  });
+
+  test("a saved document round-trips", () => {
+    const doc = withBlocks(block());
+    expect(parsePlanDoc(JSON.parse(JSON.stringify(doc)))).toEqual(doc);
+  });
+});
+
+describe("what happened", () => {
+  const frames = (start: number, end: number, present = true) => {
+    const out = [];
+    for (let minute = start; minute < end; minute += 5) out.push({ minute, present });
+    return out;
+  };
+
+  test("names present time from the plan, finds drift, and respects planned time away", () => {
+    const plan = [block({ start: 540, end: 600, title: "Outreach" }), block({ id: "l", start: 660, end: 720, title: "Lunch", kind: "away" })];
+    const actual = assembleActuals(TODAY, plan, [...frames(540, 630), ...frames(630, 660, false), ...frames(720, 780)], null);
+    expect(actual.map((b) => [b.title, b.kind, b.start, b.end])).toEqual([
+      ["Outreach", "work", 540, 600],
+      ["Unplanned", "work", 600, 630],
+      ["Drift", "drift", 630, 660],
+      ["Lunch", "away", 660, 720],
+      ["Unplanned", "work", 720, 780],
+    ]);
+  });
+
+  test("a late start isn't drift, and today never reports the future", () => {
+    const plan = [block({ start: 480, end: 900 }), block({ id: "d", start: 1080, end: 1140, title: "Dinner", kind: "away" })];
+    const actual = assembleActuals(TODAY, plan, frames(600, 660), 700);
+    expect(actual.map((b) => [b.title, b.start, b.end])).toEqual([["Outreach", 600, 660]]);
+  });
+
+  test("one missed capture doesn't split a sitting into drift", () => {
+    const actual = assembleActuals(TODAY, [], [{ minute: 540, present: true }, { minute: 550, present: true }], null);
+    expect(actual.map((b) => [b.kind, b.start, b.end])).toEqual([["work", 540, 555]]);
+  });
+
+  test("the same evidence always gives the same ids", () => {
+    const input = frames(540, 600);
+    expect(assembleActuals(TODAY, [], input, null)).toEqual(assembleActuals(TODAY, [], input, null));
+  });
+
+  test("week view merges short steps away but keeps real breaks", () => {
+    expect(loggedSittings([...frames(540, 600), ...frames(620, 660), ...frames(800, 860)])).toEqual([{ start: 540, end: 660 }, { start: 800, end: 860 }]);
+  });
+});
+
+describe("saving", () => {
+  test("a lost race rebases on the latest document instead of overwriting it", async () => {
+    let saved: PlanDoc = emptyPlanDoc();
+    let etag = 0;
+    let raced = false;
+    const store: PlanStore = {
+      async read() {
+        return { doc: saved, etag: String(etag) };
+      },
+      async write(doc, expected) {
+        if (!raced) {
+          raced = true;
+          saved = withBlocks(block({ id: "other-tab" }));
+          etag++;
+        }
+        if (expected !== String(etag)) return false;
+        saved = doc;
+        etag++;
+        return true;
+      },
+    };
+    const result = await updatePlan(store, { op: "upsert", block: block({ id: "mine" }) }, TODAY, NOW);
+    expect(result.blocks.map((b) => b.id)).toEqual(["other-tab", "mine"]);
+  });
+
+  test("a store that stays contended fails loudly", async () => {
+    const store: PlanStore = { read: async () => ({ doc: emptyPlanDoc(), etag: "x" }), write: async () => false };
+    await expect(updatePlan(store, { op: "stop" }, TODAY, NOW)).rejects.toThrow("busy");
+  });
+
+  test("the file store persists and refuses a stale write", async () => {
+    const file = `${tmpdir()}/plan-test-${crypto.randomUUID()}/plan.json`;
+    const store = createFilePlanStore(file);
+    expect((await store.read()).etag).toBeNull();
+    await updatePlan(store, { op: "upsert", block: block() }, TODAY, NOW);
+    const { doc, etag } = await store.read();
+    expect(doc.blocks).toHaveLength(1);
+    await updatePlan(store, { op: "delete", id: "a" }, TODAY, NOW);
+    expect(await store.write(doc, etag)).toBe(false);
+  });
+});
+
+test("local minutes use the app's zone, not the machine's", () => {
+  expect(localMinutes(new Date("2026-11-04T20:30:00.000Z"), "Asia/Tokyo")).toBe(5 * 60 + 30);
+});

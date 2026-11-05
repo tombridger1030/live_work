@@ -6,7 +6,10 @@ export const freshSnapshotMinutes = 40;
 export const captureIntervalMinutes = 5;
 
 export function appTimeZone(): string {
-  return process.env.WORK_LIVE_TIME_ZONE || "America/Vancouver";
+  // Vancouver stays on UTC-7 all year now. A fixed offset, not "America/Vancouver":
+  // runtimes ship different zone data, and on 2026-11-04 Node 22 still read
+  // Vancouver as UTC-8, filing every frame an hour early.
+  return process.env.WORK_LIVE_TIME_ZONE || "Etc/GMT+7";
 }
 
 export function minutesSince(isoDate: string, now = new Date()): number {

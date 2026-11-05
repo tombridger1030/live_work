@@ -8,15 +8,17 @@ import { Tally5 } from "lucide-react";
 import { appQuick } from "@/components/MotionPrimitives";
 import { cn } from "@/lib/utils";
 
-const items = [
+const publicItems = [
   { href: "/", label: "tally" },
   { href: "/ledger", label: "ledger" }
 ];
+const ownerItems = [publicItems[0], { href: "/plan", label: "plan" }, publicItems[1]];
 
 // The single brand + surface switcher, mounted once above both pages. The pill
 // follows intent immediately while the destination's server data resolves, then
 // the URL remains the source of truth once navigation completes.
-export function TopNav() {
+export function TopNav({ owner = false }: { owner?: boolean }) {
+  const items = owner ? ownerItems : publicItems;
   const pathname = usePathname();
   const [pendingHref, setPendingHref] = useState<string | null>(null);
 

@@ -70,6 +70,19 @@ export function isOwnerSessionAuthorized(request: Request, secret: string | null
 }
 
 /**
+ * Authorizes an owner-only read. Same identities as owner mutations, without the
+ * Origin check a plain page load doesn't carry. A read this allows must have no
+ * side effects, since it can't prove the browser meant to make it.
+ */
+export function isOwnerReadAuthorized(request: Request, secret: string | null, now = Date.now()): boolean {
+  // See isOwnerMutationAuthorized: this header is only trustworthy off Vercel.
+  if (!process.env.VERCEL && request.headers.get("tailscale-user-login")?.trim()) {
+    return true;
+  }
+  return isOwnerSessionAuthorized(request, secret, now);
+}
+
+/**
  * Authorizes one browser-originated owner mutation.
  *
  * Preconditions: production Next listens only on localhost behind Tailscale
