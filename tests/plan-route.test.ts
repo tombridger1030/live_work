@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { POST } from "@/app/api/plan/route";
+import { GET, POST } from "@/app/api/plan/route";
 import { createOwnerSessionToken, isOwnerReadAuthorized, OWNER_SESSION_COOKIE } from "@/lib/auth";
 import { middleware } from "@/middleware";
 import { NextRequest } from "next/server";
@@ -92,3 +92,49 @@ test("the deployed site lets plan saves reach the route", () => {
   }
 });
 
+
+describe("the menu bar app", () => {
+  const bearer = { authorization: `Bearer ${SECRET}` };
+  // No Origin header: a native app isn't a browser, and the secret is its proof.
+  const appPost = (body: unknown, headers: Record<string, string> = bearer) =>
+    POST(new Request("https://example.test/api/plan", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }));
+  const appGet = (headers: Record<string, string> = bearer) => GET(new Request("https://example.test/api/plan", { headers }));
+
+  test("nobody reads the plan without the secret or a session", async () => {
+    const response = await appGet({});
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain("Private title");
+    expect((await appGet({ authorization: "Bearer wrong" })).status).toBe(401);
+  });
+
+  test("a wrong secret can't save", async () => {
+    expect((await appPost({ op: "stop" }, { authorization: "Bearer wrong" })).status).toBe(401);
+  });
+
+  test("reads today's blocks in order, and only today's", async () => {
+    await appPost({ op: "upsert", block: block({ id: "later", start: 900, end: 960 }) });
+    await appPost({ op: "upsert", block: block({ id: "first", start: 360, end: 420 }) });
+    await appPost({ op: "upsert", block: block({ id: "tomorrow", day: shiftDay(today, 1) }) });
+    const body = (await (await appGet()).json()) as { today: string; blocks: { id: string }[] };
+    expect(body.today).toBe(today);
+    const ids = body.blocks.map((saved) => saved.id);
+    expect(ids[0]).toBe("first");
+    expect(ids).toContain("later");
+    expect(ids).not.toContain("tomorrow");
+  });
+
+  test("an action queued offline keeps the time it really happened", async () => {
+    const at = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const response = await appPost({ op: "start", blockId: "first", at });
+    const { doc } = (await response.json()) as { doc: { run: { startedAt: string } } };
+    expect(doc.run.startedAt).toBe(at);
+  });
+
+  test("reported times from the future or too long ago are refused", async () => {
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    expect((await appPost({ op: "stop", at: future })).status).toBe(400);
+    expect((await appPost({ op: "stop", at: old })).status).toBe(400);
+    expect((await appPost({ op: "stop", at: "soon" })).status).toBe(400);
+  });
+});

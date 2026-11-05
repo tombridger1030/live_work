@@ -5,7 +5,13 @@ import { isMirrorHost, readLatestMirror, readMirror } from "@/lib/mirror";
 import { localMinutes, weekDays, type PlanDoc } from "@/lib/plan";
 import type { PresenceFrame } from "@/lib/plan-actuals";
 import { defaultPlanStore } from "@/lib/plan-store";
-import { appTimeZone, captureIntervalMinutes, isValidDayKey, localDayKey, weekStartForDay } from "@/lib/time";
+import {
+  appTimeZone,
+  captureIntervalMinutes,
+  isValidDayKey,
+  localDayKey,
+  weekStartForDay,
+} from "@/lib/time";
 
 export type PlanDayEvidence = {
   loggedHours: number;
@@ -36,11 +42,22 @@ type DayFrames = { frames: PresenceFrame[] } | null;
  * Loads one elapsed day's frames, keeping only time and presence. Thumbnails and
  * notes are deliberately left behind so they can't travel with the plan payload.
  */
-async function readDayFrames(day: string, now: Date, timeZone: string): Promise<DayFrames> {
-  const data = isMirrorHost() ? (await readMirror(day, now))?.data : await getDashboardData(now, day);
+export async function readDayFrames(
+  day: string,
+  now: Date,
+  timeZone: string,
+): Promise<DayFrames> {
+  const data = isMirrorHost()
+    ? (await readMirror(day, now))?.data
+    : await getDashboardData(now, day);
   if (!data) return null;
   const frames = Object.values(data.hourlyFrames).flat();
-  return { frames: frames.map((frame) => ({ minute: localMinutes(new Date(frame.capturedAt), timeZone), present: frame.present })) };
+  return {
+    frames: frames.map((frame) => ({
+      minute: localMinutes(new Date(frame.capturedAt), timeZone),
+      present: frame.present,
+    })),
+  };
 }
 
 async function readLedger(now: Date): Promise<LedgerData | null> {
@@ -57,7 +74,10 @@ async function readLedger(now: Date): Promise<LedgerData | null> {
  * sets `evidenceUnavailable`, and elapsed days read as zero hours. `week` that
  * isn't a valid day key falls back to this week.
  */
-export async function loadPlanPage(now: Date, week: string | undefined): Promise<PlanPageData> {
+export async function loadPlanPage(
+  now: Date,
+  week: string | undefined,
+): Promise<PlanPageData> {
   const timeZone = appTimeZone();
   const today = localDayKey(now);
   const weekStart = weekStartForDay(week && isValidDayKey(week) ? week : today);
@@ -68,8 +88,12 @@ export async function loadPlanPage(now: Date, week: string | undefined): Promise
     readLedger(now),
     ...elapsed.map((day) => readDayFrames(day, now, timeZone)),
   ]);
-  const ledger = ledgerResult.status === "fulfilled" ? (ledgerResult.value as LedgerData | null) : null;
-  let evidenceUnavailable = ledgerResult.status === "rejected" || elapsed.length > 0 && !ledger;
+  const ledger =
+    ledgerResult.status === "fulfilled"
+      ? (ledgerResult.value as LedgerData | null)
+      : null;
+  let evidenceUnavailable =
+    ledgerResult.status === "rejected" || (elapsed.length > 0 && !ledger);
   const nowMinutes = localMinutes(now, timeZone);
 
   const days: Record<string, PlanDayEvidence> = {};
@@ -79,14 +103,28 @@ export async function loadPlanPage(now: Date, week: string | undefined): Promise
       evidenceUnavailable = true;
       console.error("[plan] capture history failed", day, result.reason);
     }
-    const dayFrames = result.status === "fulfilled" ? (result.value as DayFrames) : null;
+    const dayFrames =
+      result.status === "fulfilled" ? (result.value as DayFrames) : null;
     const frames = dayFrames?.frames ?? [];
-    const presentHours = (frames.filter((frame) => frame.present).length * captureIntervalMinutes) / 60;
+    const presentHours =
+      (frames.filter((frame) => frame.present).length *
+        captureIntervalMinutes) /
+      60;
     days[day] = {
-      loggedHours: ledger?.days.find((candidate) => candidate.day === day)?.creditedHours ?? presentHours,
+      loggedHours:
+        ledger?.days.find((candidate) => candidate.day === day)
+          ?.creditedHours ?? presentHours,
       frames,
     };
   });
 
-  return { doc, weekStart, today, nowIso: now.toISOString(), nowMinutes, days, evidenceUnavailable };
+  return {
+    doc,
+    weekStart,
+    today,
+    nowIso: now.toISOString(),
+    nowMinutes,
+    days,
+    evidenceUnavailable,
+  };
 }
