@@ -215,8 +215,8 @@ export function WeeklyGoalsEditor({
           </div>
           <p className="text-[11px] text-zinc-500" aria-live="polite">
             {Number.isFinite(draftRequests) && draftRequests > 0
-              ? `${draftRequests} requests a week, paced Monday to Friday.`
-              : "Paced Monday to Friday. Weekends carry no outreach goal."}{" "}
+              ? `${draftRequests} requests a week, paced Monday to Friday; the weekend catches up on what is left.`
+              : "Paced Monday to Friday; the weekend catches up on what is left, Sunday counting half."}{" "}
             Emails are bonus: +{EMAIL_BONUS_POINTS_PER_EMAIL} point each on the week, up to +
             {EMAIL_BONUS_MAX_POINTS}.
           </p>

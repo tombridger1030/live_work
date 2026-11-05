@@ -1,5 +1,6 @@
 import { SPLIT_COUNT_FIELDS, type ManualCounts } from "@/lib/ledger-fields";
-import { isOutreachDay } from "@/lib/outreach-pace";
+import { isWeekday } from "@/lib/outreach-pace";
+import { shiftDay } from "@/lib/time";
 
 // The outreach pipeline: per-channel conversion over a trailing window, judged
 // against the owner's targets, plus the follow-ups each day owes. Pure: reads
@@ -98,12 +99,6 @@ const EMAIL_STEPS: StepSpec[] = [
   { key: "replied", label: "Replied", field: "emailReplies", target: null },
   { key: "meetings", label: "Meetings", field: "emailMeetings", target: null },
 ];
-
-function shiftDay(day: string, days: number): string {
-  const at = new Date(`${day}T12:00:00Z`);
-  at.setUTCDate(at.getUTCDate() + days);
-  return at.toISOString().slice(0, 10);
-}
 
 /**
  * The first in-range day with any per-channel count: the day outreach was
@@ -246,7 +241,7 @@ function followUpDay(sent: string, after: number): string {
   let weekdays = 0;
   while (weekdays < after) {
     day = shiftDay(day, 1);
-    if (isOutreachDay(day)) weekdays += 1;
+    if (isWeekday(day)) weekdays += 1;
   }
   return day;
 }

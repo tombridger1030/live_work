@@ -459,7 +459,7 @@ export function Ledger({ data, mirror }: LedgerProps) {
           <div className="mt-1 flex items-end gap-2">
             <span className="text-xs text-zinc-500">
               {selectedDayData.dailyValue === null
-                ? "Weekend · extra hours"
+                ? "Weekend · hours"
                 : selectedDayData.hoursPace?.expectedHours !== null &&
                     selectedDayData.hoursPace
                   ? "Activity score · hours paced"
@@ -628,7 +628,7 @@ export function Ledger({ data, mirror }: LedgerProps) {
               ))}
             </div>
             <p className="mt-4 text-xs text-zinc-400">
-              Goals paced Monday to Friday; weekends are extra ·{" "}
+              Goals paced Monday to Friday; weekends catch up, Sunday counts half ·{" "}
               {summaryBonusApplies ? (
                 <>
                   <span className="text-zinc-200">

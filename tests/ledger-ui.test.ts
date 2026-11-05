@@ -25,6 +25,7 @@ const sampleDay: LedgerDay = {
   commits: 0,
   merges: 0,
   targets: { outreach: { kind: "touches", touches: 36 }, hours: 10 },
+  catchUp: null,
   due: null,
   sends: {
     outreach: { required: 36, done: 36 },
@@ -82,7 +83,7 @@ test("ledgerDayAriaLabel exposes the raw day facts for assistive tech", () => {
       hours: 2,
       creditedHours: 2,
     }),
-  ).toBe("Sat Jun 27: weekend, 2.0 extra hours, 36 touches");
+  ).toBe("Sat Jun 27: weekend, 2.0 hours, 36 touches");
 });
 
 test("the score names sends the owner's way: outreach by its unit, then 1st and 2nd touches", () => {
@@ -93,8 +94,13 @@ test("the score names sends the owner's way: outreach by its unit, then 1st and 
     replies: { required: 2, done: 1 },
   };
   expect(
-    sendLines(sends, { kind: "channels", emails: 13, connectionRequests: 50 }).map(
-      ({ label, progress }) => `${label} ${progress.done} of ${progress.required}`,
+    sendLines(sends, {
+      kind: "channels",
+      emails: 13,
+      connectionRequests: 50,
+    }).map(
+      ({ label, progress }) =>
+        `${label} ${progress.done} of ${progress.required}`,
     ),
   ).toEqual([
     "Emails + requests 50 of 63",
@@ -103,10 +109,13 @@ test("the score names sends the owner's way: outreach by its unit, then 1st and 
     "Replies 1 of 2",
   ]);
   expect(
-    sendLines(sends, { kind: "channels", emails: 0, connectionRequests: 50 })[0].label,
+    sendLines(sends, { kind: "channels", emails: 0, connectionRequests: 50 })[0]
+      .label,
   ).toBe("Requests");
   // Before the channel split only combined touches were tracked.
   expect(
-    sendLines(sends, { kind: "touches", touches: 63 }).map(({ label }) => label),
+    sendLines(sends, { kind: "touches", touches: 63 }).map(
+      ({ label }) => label,
+    ),
   ).toEqual(["Touches"]);
 });

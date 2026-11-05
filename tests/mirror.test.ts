@@ -81,9 +81,9 @@ test("mirror ledger overrides rebuild derived scores without mutating the snapsh
     weeks: {},
   });
 
-  // Tuesday: every send done (250 against a 63 bar) = 70; 7 of 11.7 hours (70 h
-  // over the six days left through Sunday after an empty Monday) = 18 of 30.
-  expect(updated.days.find((day) => day.day === entry.day)?.dailyValue).toBe(88);
+  // Tuesday: every send done (250 against a 50 bar) = 70; 7 of 12.8 hours (70 h
+  // over the 5.5 days left through Sunday after an empty Monday) = 16 of 30.
+  expect(updated.days.find((day) => day.day === entry.day)?.dailyValue).toBe(86);
   expect(updated.weeks[0]?.touches).toBe(250);
   expect(updated.days.find((day) => day.day === entry.day)?.featureDone).toBe(true);
   expect(updated.weeks[0]?.commits).toBe(2);
@@ -122,8 +122,9 @@ test("a mirror channel goal and per-channel counts rebuild channel bars", () => 
   });
 
   expect(updated.days[0].targets?.outreach).toEqual({ kind: "channels", emails: 20, connectionRequests: 10 });
-  // Tuesday catches up on Monday's shortfall per channel: (100 - 40) / 4, (50 - 5) / 4.
-  expect(updated.days[1].targets?.outreach).toEqual({ kind: "channels", emails: 15, connectionRequests: 12 });
+  // Tuesday per channel: emails (100 - 40) / 4 = 15, under the plan of 20;
+  // requests asks the plan of 10, since (50 - 5) / 5.5 is less and the weekend takes the rest.
+  expect(updated.days[1].targets?.outreach).toEqual({ kind: "channels", emails: 15, connectionRequests: 10 });
   expect(updated.weeks[0].counts.emailsSent).toBe(40);
 });
 

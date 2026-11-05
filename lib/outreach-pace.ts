@@ -1,9 +1,10 @@
 import { newTouches, type ManualCounts } from "@/lib/ledger-fields";
 import { isValidDayKey } from "@/lib/time";
 
-// Outreach pace: the single source of how a weekly outreach goal becomes one
-// day's bar. Sends only happen Monday to Friday, and the bar catches up on
-// whatever earlier days of the week left undone.
+// Outreach pace: the single source of how a weekly goal becomes one day's
+// bar. Goals are planned Monday to Friday; Saturday and Sunday catch up on
+// whatever the weekdays left undone, so being behind spreads over the rest of
+// the week instead of piling onto Friday.
 
 /**
  * A week's outreach goal, or one day's share of it. Weeks saved before the
@@ -36,43 +37,64 @@ function mondayIndex(day: string): number {
   return (new Date(`${day}T12:00:00Z`).getUTCDay() + 6) % 7;
 }
 
-/** True Monday to Friday: the only days with goals. Weekends are optional extra work. */
-export function isOutreachDay(day: string): boolean {
-  return mondayIndex(day) < 5;
+// How much work each day of a Monday-first week holds. Owner, 2026-10-23:
+// "sunday will always be a half day. but saturdays i spend all day working."
+const DAY_WEIGHTS = [1, 1, 1, 1, 1, 1, 0.5] as const;
+const WEEKDAYS = 5;
+
+// Weight of `day` and every later day through Sunday.
+function weightLeft(day: string): number {
+  return DAY_WEIGHTS.slice(mondayIndex(day)).reduce((sum, w) => sum + w, 0);
+}
+
+/** True Monday to Friday: the days goals are planned on and scored. */
+export function isWeekday(day: string): boolean {
+  return mondayIndex(day) < WEEKDAYS;
 }
 
 /** Weekdays from `day` through Friday, counting `day` itself; 0 on a weekend. */
 export function weekdaysLeft(day: string): number {
-  return isOutreachDay(day) ? 5 - mondayIndex(day) : 0;
+  return isWeekday(day) ? WEEKDAYS - mondayIndex(day) : 0;
 }
 
 /**
- * How a bar spreads what is left of the week. Outreach spreads over the
- * weekdays left, because nothing new is sent on weekends. Hours spread over
- * every day left through Sunday, because the weekly hours goal includes the
- * weekend; weekend hours are where a short week catches up.
+ * Which days a weekly goal is planned on. "weekdays" (outreach, the default):
+ * Monday to Friday carry the plan and the weekend only catches up. "week"
+ * (hours, decision 2026-10-09): the goal includes the weekend, so every day
+ * carries its weighted share.
  */
 export type PaceOptions = {
   decimals?: number;
-  spreadOver?: "weekdays" | "week";
+  plan?: "weekdays" | "week";
 };
 
 /**
  * One day's catch-up bar for one weekly number.
  *
+ * With R = max(0, weeklyGoal - loggedEarlier), each day weighted by
+ * DAY_WEIGHTS (Mon-Sat 1, Sun 0.5), and the even share
+ * R x weight(day) / weight of the days left through Sunday:
+ * - plan "weekdays", Monday to Friday: max(min(weeklyGoal / 5, R / weekdays
+ *   left), even share). On pace that is today's weekday split; behind, today
+ *   asks the planned pace and the weekend takes the rest, until the even share
+ *   is larger. 200 a week with 146 left on Friday: 59, then 58 Saturday, 29
+ *   Sunday.
+ * - plan "week", or a weekend under either plan: the even share. Sunday asks
+ *   everything left; there is no cap here (the ledger caps weekend hours at
+ *   what one day can count).
+ *
  * @param weeklyGoal the week's goal, a finite number >= 0
- * @param loggedEarlier sent on earlier days of the same Monday-start week (not
- *   counting `day`), finite and >= 0. Excluding `day` is what keeps the bar
- *   still while the day itself is logged.
+ * @param loggedEarlier logged on earlier days of the same Monday-start week
+ *   (not counting `day`), finite and >= 0. Excluding `day` is what keeps the
+ *   bar still while the day itself is logged.
  * @param day a real YYYY-MM-DD day key
  * @param options.decimals precision the bar is rounded up to: 0 for counts
  *   (whole messages, the default), 1 for hours (tenths). An integer 0 to 3.
- * @param options.spreadOver "weekdays" (default) divides by the weekdays left;
- *   "week" divides by every day left through Sunday.
- * @returns null on Saturday and Sunday (weekends have no bars). Otherwise
- *   max(0, weeklyGoal - loggedEarlier) / days left, rounded up at `decimals`,
- *   so doing the shown amount always clears it. 0 means ahead of pace. No cap:
- *   a weekday-spread Friday that inherits the whole week asks for all of it.
+ * @param options.plan "weekdays" (default) or "week"; see PaceOptions.
+ * @returns a bar >= 0, rounded up at `decimals` so doing the shown amount
+ *   always clears it, and never above R rounded up. 0 means ahead of pace.
+ *   Logging exactly every bar lands the week on its goal (to `decimals`), and
+ *   more left never lowers a bar.
  * @throws on a negative or non-finite count, an invalid day key, or invalid
  *   `decimals`.
  */
@@ -80,8 +102,8 @@ export function catchUpBar(
   weeklyGoal: number,
   loggedEarlier: number,
   day: string,
-  { decimals = 0, spreadOver = "weekdays" }: PaceOptions = {},
-): number | null {
+  { decimals = 0, plan = "weekdays" }: PaceOptions = {},
+): number {
   if (
     !Number.isFinite(weeklyGoal) ||
     weeklyGoal < 0 ||
@@ -98,39 +120,45 @@ export function catchUpBar(
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 3) {
     throw new Error(`catchUpBar needs 0 to 3 decimals, got ${decimals}`);
   }
-  if (!isOutreachDay(day)) {
-    return null;
-  }
-  const left =
-    spreadOver === "weekdays" ? weekdaysLeft(day) : 7 - mondayIndex(day);
+  const left = Math.max(0, weeklyGoal - loggedEarlier);
+  const evenShare = (left * DAY_WEIGHTS[mondayIndex(day)]) / weightLeft(day);
+  const share =
+    plan === "weekdays" && isWeekday(day)
+      ? Math.max(
+          Math.min(weeklyGoal / WEEKDAYS, left / weekdaysLeft(day)),
+          evenShare,
+        )
+      : evenShare;
   const factor = 10 ** decimals;
-  const share = Math.max(0, weeklyGoal - loggedEarlier) / left;
   // The epsilon keeps float noise (11.000000001) from rounding up a whole step.
   return Math.max(0, Math.ceil(share * factor - 1e-9) / factor);
 }
 
 /**
  * One day's outreach bar in the same shape as the week's goal: one catch-up
- * bar per number in it. Returns null on weekends.
+ * bar per number in it. Weekends get a bar too; it is what is left to catch
+ * up, and it is never scored.
  */
 export function dailyOutreachBar(
   goal: OutreachGoal,
   loggedEarlier: OutreachTally,
   day: string,
-): OutreachGoal | null {
+): OutreachGoal {
   if (goal.kind === "touches") {
-    const touches = catchUpBar(goal.touches, loggedEarlier.touches, day);
-    return touches === null ? null : { kind: "touches", touches };
+    return {
+      kind: "touches",
+      touches: catchUpBar(goal.touches, loggedEarlier.touches, day),
+    };
   }
-  const emails = catchUpBar(goal.emails, loggedEarlier.emails, day);
-  const connectionRequests = catchUpBar(
-    goal.connectionRequests,
-    loggedEarlier.connectionRequests,
-    day,
-  );
-  return emails === null || connectionRequests === null
-    ? null
-    : { kind: "channels", emails, connectionRequests };
+  return {
+    kind: "channels",
+    emails: catchUpBar(goal.emails, loggedEarlier.emails, day),
+    connectionRequests: catchUpBar(
+      goal.connectionRequests,
+      loggedEarlier.connectionRequests,
+      day,
+    ),
+  };
 }
 
 /**

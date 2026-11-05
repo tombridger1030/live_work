@@ -185,7 +185,7 @@ test("a weekend has no targets and no score, and its work still counts toward th
   expect(data.dailyChart.map((point) => point.day)).toEqual(days.slice(0, 5));
 });
 
-test("hours catch up over every day left through Sunday", () => {
+test("hours catch up over every day left through Sunday, Sunday counting half", () => {
   const days = dayRange("2026-10-05", "2026-10-11");
   const goals: WeeklyGoal[] = [
     { weekStart: "2026-10-05", reachouts: 150, hours: 55 },
@@ -199,8 +199,8 @@ test("hours catch up over every day left through Sunday", () => {
     goals,
   );
   expect(data.days.slice(0, 3).map((day) => day.targets?.hours)).toEqual([
-    7.9, 7.6, 9.1,
-  ]); // 55/7, 45.5/6, 45.5/5
+    8.5, 8.3, 10.2,
+  ]); // 55/6.5, 45.5/5.5, 45.5/4.5
 });
 
 test("an idle weekend never breaks the active-day streak", () => {
@@ -221,7 +221,7 @@ test("an idle weekend never breaks the active-day streak", () => {
   expect(data.totals.activeDayStreak).toBe(3);
 });
 
-test("the reported week: 150 goal, 42 sent Mon-Wed, Thursday asks for 54", () => {
+test("the Oct 8 week: 150 goal, 42 sent Mon-Wed, the weekend shares the shortfall", () => {
   const days = dayRange("2026-10-05", "2026-10-11");
   const entries = new Map<string, LedgerEntry>([
     ["2026-10-05", entry("2026-10-05", { reachouts: 22 })],
@@ -231,7 +231,47 @@ test("the reported week: 150 goal, 42 sent Mon-Wed, Thursday asks for 54", () =>
   const goals: WeeklyGoal[] = [
     { weekStart: "2026-10-05", reachouts: 150, hours: 55 },
   ];
+  // Seen on Sunday, so the whole week is real: nothing was logged Fri-Sun.
   const data = assembleLedger(
+    days,
+    entries,
+    new Map(),
+    "2026-10-11",
+    "2026-10-05",
+    goals,
+  );
+  const bars = data.days.map((day) => day.targets?.outreach ?? null);
+  expect(bars).toEqual([
+    { kind: "touches", touches: 30 }, // Monday: 150 / 5
+    { kind: "touches", touches: 30 }, // 128 left: plan 30 beats 128 / 5.5
+    { kind: "touches", touches: 30 }, // 108 left: plan 30 beats 108 / 4.5
+    { kind: "touches", touches: 31 }, // 108 left / 3.5 (was 54 before weekends caught up)
+    { kind: "touches", touches: 39 }, // 96 left / 2.5 (was 96)
+    null,
+    null,
+  ]);
+  // Weekends are never scored; they show what is left to catch up.
+  expect(data.days.map((day) => day.catchUp?.outreach ?? null)).toEqual([
+    null,
+    null,
+    null,
+    null,
+    null,
+    { kind: "touches", touches: 64 }, // 96 left / 1.5
+    { kind: "touches", touches: 96 }, // Sunday: everything left
+  ]);
+  expect(data.days.map((day) => day.dailyValue === null)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+  ]);
+  expect(data.weeks[0].touches).toBe(54);
+  // Seen on Friday, the weekend has not happened: no catch-up on future days.
+  const onFriday = assembleLedger(
     days,
     entries,
     new Map(),
@@ -239,17 +279,10 @@ test("the reported week: 150 goal, 42 sent Mon-Wed, Thursday asks for 54", () =>
     "2026-10-05",
     goals,
   );
-  const bars = data.days.map((day) => day.targets?.outreach ?? null);
-  expect(bars).toEqual([
-    { kind: "touches", touches: 30 }, // Monday: 150 / 5
-    { kind: "touches", touches: 32 }, // 128 left / 4
-    { kind: "touches", touches: 36 }, // 108 left / 3
-    { kind: "touches", touches: 54 }, // 108 left / 2: the number the owner expected
-    { kind: "touches", touches: 96 }, // Friday inherits whatever Thursday left
+  expect(onFriday.days.slice(5).map((day) => day.catchUp)).toEqual([
     null,
     null,
   ]);
-  expect(data.weeks[0].touches).toBe(54);
 });
 
 test("a channel week paces emails and requests separately; unsplit touches do not count toward them", () => {
@@ -276,7 +309,7 @@ test("a channel week paces emails and requests separately; unsplit touches do no
   const data = assembleLedger(
     days,
     entries,
-    new Map([["2026-10-05", 11]]), // clears Monday's 7.9-hour bar (55 / 7)
+    new Map([["2026-10-05", 11]]), // clears Monday's 8.5-hour bar (55 / 6.5)
     "2026-10-06",
     "2026-10-05",
     goals,
@@ -290,7 +323,7 @@ test("a channel week paces emails and requests separately; unsplit touches do no
   expect(tuesday.targets?.outreach).toEqual({
     kind: "channels",
     emails: 20,
-    connectionRequests: 12,
+    connectionRequests: 10, // 46 left: plan 10 beats 46 / 5.5; the weekend takes the rest
   });
   // Emails met (20/20), requests 4/10: 24 of 30 required sends, full hours.
   expect(monday.scoreParts).toEqual({
@@ -449,7 +482,7 @@ test("activeDayStreak skips an inactive today but breaks on inactive past days",
 
 test("a day is scored against its own week's goal, not a built-in default", () => {
   // With a 100-touch / 50-hour week saved, Monday asks for 100 / 5 = 20 touches
-  // and 50 / 7 = 7.2 hours, never the 250-touch / 70-hour default's 50 and 10.
+  // and 50 / 6.5 = 7.7 hours, never the 250-touch / 70-hour default's 50 and 10.8.
   const days = dayRange("2026-08-03", "2026-08-09");
   const entries = new Map<string, LedgerEntry>([
     ["2026-08-03", entry("2026-08-03", { reachouts: 20 })],
@@ -467,7 +500,7 @@ test("a day is scored against its own week's goal, not a built-in default", () =
   );
   const monday = data.days[0];
   expect(monday.targets?.outreach).toEqual({ kind: "touches", touches: 20 });
-  expect(monday.targets?.hours).toBe(7.2);
+  expect(monday.targets?.hours).toBe(7.7);
   expect(monday.dailyValue).toBe(100);
 });
 
@@ -570,4 +603,112 @@ test("reassembling a ledger changes nothing, and a patch re-derives later bars i
     touches: 23,
   }); // (150 - 60) / 4, rounded up
   expect(patched.days[0].hours).toBe(6);
+});
+
+test("the reported Friday: 59 today, and the weekend plan if today's numbers are hit", () => {
+  // Oct 19-23 as logged by Friday afternoon: 40, 0, 0, 14, 48 requests.
+  const days = dayRange("2026-10-19", "2026-10-25");
+  const sent = [40, 0, 0, 14, 48];
+  const entries = new Map<string, LedgerEntry>(
+    sent.map((connectionRequests, i) => [
+      days[i],
+      entry(days[i], { connectionRequests }),
+    ]),
+  );
+  const hours = [5.6, 5.5, 4.6, 5.3, 3.3];
+  const data = assembleLedger(
+    days,
+    entries,
+    new Map(hours.map((h, i) => [days[i], h])),
+    "2026-10-23",
+    "2026-10-19",
+    [
+      {
+        weekStart: "2026-10-19",
+        reachouts: 200,
+        hours: 55,
+        emails: 0,
+        connectionRequests: 200,
+      },
+    ],
+  );
+  const friday = data.days[4];
+  expect(friday.targets).toEqual({
+    outreach: { kind: "channels", emails: 0, connectionRequests: 59 },
+    hours: 13.6,
+  });
+  // 146 - 59 = 87 left: 58 Saturday, 29 Sunday. Hours: 55 - 21 - 13.6 = 20.4.
+  expect(friday.weekendPlan).toEqual([
+    {
+      day: "2026-10-24",
+      weekdayLabel: "Sat",
+      bars: {
+        outreach: { kind: "channels", emails: 0, connectionRequests: 58 },
+        hours: 13.6,
+      },
+    },
+    {
+      day: "2026-10-25",
+      weekdayLabel: "Sun",
+      bars: {
+        outreach: { kind: "channels", emails: 0, connectionRequests: 29 },
+        hours: 6.8,
+      },
+    },
+  ]);
+  // Only today plans ahead, and past days never do.
+  expect(
+    data.days.filter((day) => day.weekendPlan).map((day) => day.day),
+  ).toEqual(["2026-10-23"]);
+  // Sending more than today's bar lowers the plan; it never raises it.
+  const ahead = reassembleLedger(data, {
+    "2026-10-23": { connectionRequests: 80 },
+  });
+  expect(ahead.days[4].weekendPlan?.map((day) => day.bars.outreach)).toEqual([
+    { kind: "channels", emails: 0, connectionRequests: 44 }, // 66 left / 1.5
+    { kind: "channels", emails: 0, connectionRequests: 22 },
+  ]);
+});
+
+test("a weekend day never asks more hours than the 8am-11pm window can count", () => {
+  // The live week after Friday: 102 of 200 requests, 27.1 of 55 hours.
+  const days = dayRange("2026-10-19", "2026-10-25");
+  const sent = [40, 0, 0, 14, 48];
+  const hours = [5.6, 5.5, 4.6, 5.3, 6.1];
+  const assemble = (today: string) =>
+    assembleLedger(
+      days,
+      new Map(
+        sent.map((connectionRequests, i) => [
+          days[i],
+          entry(days[i], { connectionRequests }),
+        ]),
+      ),
+      new Map(hours.map((h, i) => [days[i], h])),
+      today,
+      "2026-10-19",
+      [
+        {
+          weekStart: "2026-10-19",
+          reachouts: 200,
+          hours: 55,
+          emails: 0,
+          connectionRequests: 200,
+        },
+      ],
+    );
+  const saturday = assemble("2026-10-24").days[5];
+  // 27.9 h left x 2/3 is 18.6, more than a day can count; requests stay uncapped.
+  expect(saturday.catchUp).toEqual({
+    outreach: { kind: "channels", emails: 0, connectionRequests: 66 },
+    hours: 15,
+  });
+  // Hitting Saturday's 15 leaves 12.9 for Sunday, under the limit.
+  expect(saturday.weekendPlan?.map((day) => day.bars.hours)).toEqual([12.9]);
+  // An empty Saturday leaves 27.9 for Sunday, which still asks only 15.
+  const sunday = assemble("2026-10-25").days[6];
+  expect(sunday.catchUp).toEqual({
+    outreach: { kind: "channels", emails: 0, connectionRequests: 98 },
+    hours: 15,
+  });
 });

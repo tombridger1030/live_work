@@ -14,13 +14,19 @@ import {
   catchUpBar,
   countsEmails,
   dailyOutreachBar,
+  isWeekday,
   outreachProgress,
   outreachRequirement,
   outreachTally,
   type OutreachGoal,
   type OutreachTally,
 } from "@/lib/outreach-pace";
-import { captureIntervalMinutes, weekStartForDay } from "@/lib/time";
+import {
+  captureIntervalMinutes,
+  scoringHoursPerDay,
+  shiftDay,
+  weekStartForDay,
+} from "@/lib/time";
 import {
   hoursPaceForGoal,
   type HoursPace,
@@ -46,11 +52,12 @@ export type WeeklyTargets = {
 };
 
 /**
- * One weekday's bars, each its catch-up share of its own week's goal (see
- * lib/outreach-pace.ts): outreach in whole messages over the weekdays left,
- * hours in tenths over every day left through Sunday (the weekly hours goal
- * includes the weekend). Weekends have no targets and no score; their hours
- * still count toward the week.
+ * One day's bars, each its catch-up share of its own week's goal (see
+ * `catchUpBar` in lib/outreach-pace.ts): outreach in whole messages, planned
+ * Monday to Friday, hours in tenths, planned on every day with Sunday at half
+ * and capped on a weekend at what one day can count (`scoringHoursPerDay`, 15).
+ * A weekday is scored against them (`LedgerDay.targets`); a weekend only shows
+ * them as what is left to catch up (`LedgerDay.catchUp`) and is never scored.
  */
 export type DailyTargets = {
   outreach: OutreachGoal;
@@ -97,12 +104,21 @@ export type LedgerDay = ManualCounts & {
   commits: number;
   merges: number;
   targets: DailyTargets | null; // this weekday's share of its week's goal; null on weekends
+  catchUp: DailyTargets | null; // elapsed weekends only: this day's share of what is left, never scored; null otherwise
   due: DueToday | null; // follow-ups and answers this day owes; null before the split
   sends: DaySends | null; // what the goals share is earned from; null on weekends
   dailyValue: number | null; // null on weekends: extra work is never scored
   scoreParts: ScoreParts | null; // goals (of 70) + hours (of 30) = dailyValue; null on weekends
   hoursPace?: HoursPace; // live only; historical dates always use their full goal
+  weekendPlan?: WeekendPlanDay[]; // today only, Monday to Saturday: see `weekendPlan`
   active: boolean;
+};
+
+/** One weekend day's catch-up bars, as planned from an earlier day of its week. */
+export type WeekendPlanDay = {
+  day: string;
+  weekdayLabel: string; // "Sat" or "Sun", formatted like LedgerDay.weekdayLabel
+  bars: DailyTargets;
 };
 
 export type LedgerWeek = {
@@ -442,6 +458,90 @@ const ZERO_TALLY: OutreachTally = {
   connectionRequests: 0,
 };
 
+// One day's bars against its week's goal, given what earlier days logged. A
+// weekend's hours stop at what one day can count (owner, 2026-10-24), so a
+// week too far behind ends short instead of asking the impossible.
+function dayBars(
+  weekly: WeeklyTargets,
+  loggedEarlier: OutreachTally,
+  hoursEarlier: number,
+  day: string,
+): DailyTargets {
+  const hours = catchUpBar(weekly.hours, hoursEarlier, day, {
+    decimals: 1,
+    plan: "week",
+  });
+  return {
+    outreach: dailyOutreachBar(weekly.outreach, loggedEarlier, day),
+    hours: isWeekday(day) ? hours : Math.min(hours, scoringHoursPerDay),
+  };
+}
+
+// A day's tally raised to at least its bar in every unit the bar counts.
+function atLeastBar(tally: OutreachTally, bar: OutreachGoal): OutreachTally {
+  if (bar.kind === "touches") {
+    return { ...tally, touches: Math.max(tally.touches, bar.touches) };
+  }
+  const emails = Math.max(tally.emails, bar.emails);
+  const connectionRequests = Math.max(
+    tally.connectionRequests,
+    bar.connectionRequests,
+  );
+  return {
+    touches:
+      tally.touches +
+      (emails - tally.emails) +
+      (connectionRequests - tally.connectionRequests),
+    emails,
+    connectionRequests,
+  };
+}
+
+/**
+ * The weekend's catch-up bars as planned from `today`, so a Friday can see
+ * what Saturday and Sunday will ask: owner, 2026-10-23, "i need to know how
+ * much to do on the weekend". Assumes today ends at least at its own bars
+ * (more sent today lowers the plan, never raises it) and every later day hits
+ * its bar exactly, through the same `catchUpBar` rule the days themselves use.
+ *
+ * @param todayLogged / todayHours what today has logged so far
+ * @returns the Saturday and Sunday after `today`, or only Sunday when today is
+ *   Saturday; empty on Sunday.
+ */
+function weekendPlan(
+  weekly: WeeklyTargets,
+  loggedEarlier: OutreachTally,
+  hoursEarlier: number,
+  today: string,
+  todayBars: DailyTargets,
+  todayLogged: OutreachTally,
+  todayHours: number,
+): WeekendPlanDay[] {
+  let logged = addTally(
+    loggedEarlier,
+    atLeastBar(todayLogged, todayBars.outreach),
+  );
+  let hours = hoursEarlier + Math.max(todayHours, todayBars.hours);
+  const plan: WeekendPlanDay[] = [];
+  for (
+    let day = shiftDay(today, 1);
+    weekStartForDay(day) === weekStartForDay(today);
+    day = shiftDay(day, 1)
+  ) {
+    const bars = dayBars(weekly, logged, hours, day);
+    if (!isWeekday(day)) {
+      plan.push({
+        day,
+        weekdayLabel: weekdayFormat.format(new Date(`${day}T12:00:00Z`)),
+        bars,
+      });
+    }
+    logged = addTally(logged, atLeastBar(ZERO_TALLY, bars.outreach));
+    hours += bars.hours;
+  }
+  return plan;
+}
+
 /**
  * Builds the whole ledger from stored facts: day bars, scores, week totals,
  * charts, streaks, follow-ups due, and the outreach pipeline.
@@ -514,16 +614,21 @@ export function assembleLedger(
     const hours = inRange ? (hoursByDay.get(day) ?? 0) : 0;
     const credited = creditedHours(hours, counts.awayMinutes);
     const weekly = weeklyTargetsFor(day);
-    const outreachBar = dailyOutreachBar(weekly.outreach, loggedEarlier, day);
-    const hoursBar = catchUpBar(weekly.hours, hoursEarlier, day, {
-      decimals: 1,
-      spreadOver: "week",
-    });
-    const targets: DailyTargets | null =
-      outreachBar === null || hoursBar === null
-        ? null
-        : { outreach: outreachBar, hours: hoursBar };
+    const bars = dayBars(weekly, loggedEarlier, hoursEarlier, day);
+    const targets = isWeekday(day) ? bars : null;
     const tally = outreachTally(counts);
+    const plan =
+      state === "today" && inRange
+        ? weekendPlan(
+            weekly,
+            loggedEarlier,
+            hoursEarlier,
+            day,
+            bars,
+            tally,
+            credited,
+          )
+        : [];
     loggedEarlier = addTally(loggedEarlier, tally);
     hoursEarlier += credited;
     const due = inRange ? dueToday(facts, position, splitStart) : null;
@@ -557,10 +662,12 @@ export function assembleLedger(
       hours,
       creditedHours: credited,
       ...(hoursPace ? { hoursPace } : {}),
+      ...(plan.length > 0 ? { weekendPlan: plan } : {}),
       featureDone: entry?.featureDone ?? false,
       commits: entry?.commits ?? 0,
       merges: entry?.merges ?? 0,
       targets,
+      catchUp: targets === null && inRange ? bars : null,
       due,
       sends,
       dailyValue:

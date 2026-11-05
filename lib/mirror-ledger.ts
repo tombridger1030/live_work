@@ -8,7 +8,7 @@ import {
   type LedgerData,
   type WeeklyTargets,
 } from "@/lib/ledger";
-import { isValidDayKey, weekStartForDay } from "@/lib/time";
+import { isValidDayKey, shiftDay, weekStartForDay } from "@/lib/time";
 import type { WeeklyGoal } from "@/lib/types";
 import { storedWeeklyGoal } from "@/lib/weekly-goal";
 
@@ -48,12 +48,7 @@ export function mirrorLedgerForToday(
 ): LedgerData {
   if (!isValidDayKey(today)) throw new Error("Invalid Ledger day");
   const monday = weekStartForDay(today);
-  const shift = (day: string, days: number): string => {
-    const at = new Date(`${day}T12:00:00Z`);
-    at.setUTCDate(at.getUTCDate() + days);
-    return at.toISOString().slice(0, 10);
-  };
-  const cutoff = shift(monday, -(LEDGER_WEEKS - 1) * 7);
+  const cutoff = shiftDay(monday, -(LEDGER_WEEKS - 1) * 7);
   const start = data.startDay > cutoff ? data.startDay : cutoff;
   const rangeStart = data.days.find((day) => day.inRange)?.day ?? today;
   const entries = new Map(
@@ -62,7 +57,7 @@ export function mirrorLedgerForToday(
       .map((day) => [day.day, ledgerEntryFromDay(day)]),
   );
   return assembleLedger(
-    dayRange(start, shift(monday, 6)),
+    dayRange(start, shiftDay(monday, 6)),
     entries,
     new Map(data.days.map((day) => [day.day, day.hours])),
     today,

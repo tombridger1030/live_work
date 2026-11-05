@@ -16,7 +16,9 @@ import {
 import {
   AWAY_HOURS_CREDIT,
   EMAIL_BONUS_MAX_POINTS,
+  type DailyTargets,
   type LedgerDay,
+  type WeekendPlanDay,
 } from "@/lib/ledger";
 import {
   progressState,
@@ -244,14 +246,59 @@ function Card({
 function goalDetail(
   value: number,
   goal: number,
+  catchingUp: boolean,
 ): { detail: string; detailState: ProgressState } {
   const state = progressState(value, goal);
   if (goal <= 0)
     return {
-      detail: "Ahead of pace. Nothing required today.",
+      detail: catchingUp
+        ? "On pace. Nothing to catch up."
+        : "Ahead of pace. Nothing required today.",
       detailState: "done",
     };
-  return { detail: `${value} of ${goal} today · ${state}`, detailState: state };
+  return {
+    detail: `${value} of ${goal} ${catchingUp ? "to catch up" : "today"} · ${state}`,
+    detailState: state,
+  };
+}
+
+// What a day's bars ask for, in words, one part per number: "58 requests",
+// "5 emails", "13.6 h". Zero parts drop out.
+function barParts(bars: DailyTargets): string[] {
+  const outreach =
+    bars.outreach.kind === "touches"
+      ? [[bars.outreach.touches, "touches"] as const]
+      : [
+          [bars.outreach.connectionRequests, "requests"] as const,
+          [bars.outreach.emails, "emails"] as const,
+        ];
+  return [
+    ...outreach.flatMap(([count, unit]) => (count > 0 ? [`${count} ${unit}`] : [])),
+    ...(bars.hours > 0 ? [`${bars.hours.toFixed(1)} h`] : []),
+  ];
+}
+
+// The weekend note: what is left of the week's goals, as this day's share.
+function catchUpNote(bars: DailyTargets): string {
+  const left = barParts(bars);
+  if (left.length === 0) {
+    return "Weekend: on pace, nothing to catch up. Anything you log counts toward the week as extra work.";
+  }
+  return `Weekend catch-up today: ${left.join(" and ")}. Not scored; it counts toward the week.`;
+}
+
+// Today's look ahead: what the rest of the weekend asks if today's bars are
+// hit. Null when the weekend has nothing to catch up.
+function weekendPlanNote(plan: WeekendPlanDay[]): string | null {
+  const days = plan
+    .map((planned) => ({ label: planned.weekdayLabel, parts: barParts(planned.bars) }))
+    .filter((planned) => planned.parts.length > 0);
+  if (days.length === 0) {
+    return null;
+  }
+  return `Weekend plan if you hit today's numbers: ${days
+    .map((planned) => `${planned.label} ${planned.parts.join(", ")}`)
+    .join(" · ")}.`;
 }
 
 function dueDetail(
@@ -270,9 +317,21 @@ function dueDetail(
 // Sends owed that count toward the day's goals. Each row names what it counts
 // as, so the inputs below match the touches named in the score above.
 const OWED_COPY = {
-  message: { pending: "to message", clear: "No first messages due", counts: TOUCH_LABELS.firstTouches },
-  followUp: { pending: "to follow up", clear: "Nothing due", counts: TOUCH_LABELS.secondTouches },
-  answer: { pending: "to answer", clear: "Everyone answered", counts: "counts toward goals" },
+  message: {
+    pending: "to message",
+    clear: "No first messages due",
+    counts: TOUCH_LABELS.firstTouches,
+  },
+  followUp: {
+    pending: "to follow up",
+    clear: "Nothing due",
+    counts: TOUCH_LABELS.secondTouches,
+  },
+  answer: {
+    pending: "to answer",
+    clear: "Everyone answered",
+    counts: "counts toward goals",
+  },
 } as const;
 
 function owedDetail(
@@ -317,25 +376,38 @@ export function LedgerDayReport({
   onCountRetry,
 }: LedgerDayReportProps) {
   const rowProps = { saveStateOf, onCountChange, onCountRetry };
-  const bar = day.targets?.outreach ?? null;
-  const hoursTarget = day.targets?.hours ?? null;
+  // A weekday is scored against its bars; a weekend shows the same kind of
+  // bars as what is left to catch up, never scored.
+  const bars = day.targets ?? day.catchUp;
+  const catchingUp = day.targets === null;
+  const bar = bars?.outreach ?? null;
+  const hoursTarget = bars?.hours ?? null;
   const expectedHours = day.hoursPace?.expectedHours ?? null;
   const channelBars = bar?.kind === "channels" ? bar : null;
   const touchesBar = bar?.kind === "touches" ? bar : null;
+  const planNote = day.weekendPlan ? weekendPlanNote(day.weekendPlan) : null;
+  // A weekend already past its hours goal has nothing to show a bar against.
+  const hoursCaughtUp = catchingUp && hoursTarget !== null && hoursTarget <= 0;
   const touchesToday = outreachTally(day).touches;
   const unsplitFields = UNSPLIT_COUNT_FIELDS.filter((field) => day[field] > 0);
   const hoursState =
-    hoursTarget === null ? null : day.hoursPace?.state ?? progressState(day.creditedHours, hoursTarget);
+    hoursTarget === null
+      ? null
+      : (day.hoursPace?.state ?? progressState(day.creditedHours, hoursTarget));
 
   return (
     <div className="space-y-3">
       {sessionRequired ? (
         <LedgerOwnerAccess onAuthenticate={onAuthenticate} />
       ) : null}
-      {bar === null ? (
+      {catchingUp && bars ? (
         <p className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs leading-5 text-zinc-400">
-          Weekend: no goals. Hours, follow-ups, and anything else you log count
-          toward the week as extra work.
+          {catchUpNote(bars)}
+        </p>
+      ) : null}
+      {planNote ? (
+        <p className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs leading-5 text-zinc-400">
+          {planNote}
         </p>
       ) : null}
 
@@ -343,7 +415,7 @@ export function LedgerDayReport({
         <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">
           <div className="flex items-center justify-between">
             <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-              Touches today
+              {catchingUp ? "Touches to catch up" : "Touches today"}
             </p>
             <span
               className={cn(
@@ -389,6 +461,7 @@ export function LedgerDayReport({
                 ...goalDetail(
                   day.connectionRequests,
                   channelBars.connectionRequests,
+                  catchingUp,
                 ),
               }
             : {})}
@@ -461,7 +534,7 @@ export function LedgerDayReport({
               ? {
                   quickAdd: true,
                   goal: channelBars.emails,
-                  ...goalDetail(day.emailsSent, channelBars.emails),
+                  ...goalDetail(day.emailsSent, channelBars.emails, catchingUp),
                 }
               : { quickAdd: true })}
           {...rowProps}
@@ -533,9 +606,13 @@ export function LedgerDayReport({
             <span
               className={cn(
                 "text-xs font-medium capitalize",
-                day.hoursPace ? hoursState === "behind" ? "text-rose-300" :
-                  ["done", "ahead", "on pace"].includes(hoursState) ? "text-emerald-300" : "text-zinc-500" :
-                  statusTone(hoursState as ProgressState),
+                day.hoursPace
+                  ? hoursState === "behind"
+                    ? "text-rose-300"
+                    : ["done", "ahead", "on pace"].includes(hoursState)
+                      ? "text-emerald-300"
+                      : "text-zinc-500"
+                  : statusTone(hoursState as ProgressState),
               )}
             >
               {hoursState}
@@ -550,14 +627,16 @@ export function LedgerDayReport({
           </Num>
           <span className="pb-0.5 text-sm text-zinc-500">
             {hoursTarget === null
-              ? "no goal on weekends"
-              : `/ ${hoursTarget.toFixed(1)}`}
+              ? "no goal"
+              : hoursCaughtUp
+                ? "nothing to catch up"
+                : `/ ${hoursTarget.toFixed(1)}${catchingUp ? " to catch up" : ""}`}
           </span>
         </div>
         <p className="mt-1 text-[11px] tabular-nums text-zinc-500">
           {hoursSource(day)}
         </p>
-        {hoursTarget !== null ? (
+        {hoursTarget !== null && !hoursCaughtUp ? (
           <div className="relative mt-3">
             <Bar
               value={day.creditedHours}
@@ -567,7 +646,9 @@ export function LedgerDayReport({
             {expectedHours !== null && hoursTarget > 0 ? (
               <span
                 className="absolute -top-1 h-3.5 w-px bg-zinc-200/70"
-                style={{ left: `${Math.min(100, expectedHours / hoursTarget * 100)}%` }}
+                style={{
+                  left: `${Math.min(100, (expectedHours / hoursTarget) * 100)}%`,
+                }}
                 title={`${expectedHours.toFixed(1)} h expected now`}
                 aria-hidden="true"
               />

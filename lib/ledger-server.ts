@@ -5,14 +5,9 @@ import type { LedgerData } from "@/lib/ledger";
 import { refreshCortalActivitySoon } from "@/lib/github-activity";
 import { isMirrorHost, readLatestMirror } from "@/lib/mirror";
 import { daysWithData, getLedgerEntries, getWeeklyGoals, snapshotCountsByDay } from "@/lib/store";
-import { localDayKey, weekStartForDay } from "@/lib/time";
+import { localDayKey, shiftDay, weekStartForDay } from "@/lib/time";
 
 
-function addDays(dayKey: string, count: number): string {
-  const at = new Date(`${dayKey}T12:00:00Z`);
-  at.setUTCDate(at.getUTCDate() + count);
-  return at.toISOString().slice(0, 10);
-}
 
 const cachedLedgerData = unstable_cache(loadLedgerData, ["ledger-data"], {
   tags: [CAPTURES_TAG],
@@ -42,12 +37,12 @@ async function loadLedgerData(today: string): Promise<LedgerData> {
   const firstDay = firstTallyDay > today ? today : firstTallyDay;
 
   const currentMonday = weekStartForDay(today);
-  const cappedStart = addDays(currentMonday, -(LEDGER_WEEKS - 1) * 7);
+  const cappedStart = shiftDay(currentMonday, -(LEDGER_WEEKS - 1) * 7);
   const firstMonday = weekStartForDay(firstDay);
   // Start at the later of the cap and the first data week, so short histories show
   // from day one and long ones stay capped to the recent quarter.
   const startMonday = cappedStart > firstMonday ? cappedStart : firstMonday;
-  const endSunday = addDays(currentMonday, 6);
+  const endSunday = shiftDay(currentMonday, 6);
   const rangeStart = firstDay > startMonday ? firstDay : startMonday;
 
   const allDays = dayRange(startMonday, endSunday);

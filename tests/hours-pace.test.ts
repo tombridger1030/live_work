@@ -85,7 +85,7 @@ test("the ledger and optimistic away edits keep live pace, while past and weekly
   const context = learnHoursPace(history(), NOON, ZONE);
   const paced = reassembleLedger(data, {}, undefined, context);
   const today = paced.days.find((day) => day.day === data.today)!;
-  expect(today.targets?.hours).toBe(9.8);
+  expect(today.targets?.hours).toBe(10.9); // 48.7 h left / 4.5 days
   expect(today.scoreParts?.hours).toBe(14);
   expect(today.hoursPace?.state).toBe("behind");
   expect(paced.days[1]).toEqual(data.days[1]);

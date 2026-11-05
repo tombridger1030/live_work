@@ -1,5 +1,10 @@
 # Weekday outreach, catch-up goals, and the outreach pipeline
 
+> The catch-up bar below was replaced on 2026-10-23: the weekend now catches
+> up (Saturday a full day, Sunday half), a weekday never asks below goal / 5,
+> and hours count Sunday at half. See
+> [2026-10-23-weekend-catch-up.md](2026-10-23-weekend-catch-up.md).
+
 ## Problem
 
 On Thursday 2026-10-08 the week stood at 54 of 150 touches and the day report
