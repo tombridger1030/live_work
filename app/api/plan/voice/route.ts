@@ -111,6 +111,13 @@ export async function POST(request: Request): Promise<Response> {
         }),
       },
     );
+    if (response.status === 401 || response.status === 402) {
+      console.error("[voice] the model key was refused", response.status);
+      return jsonError(
+        "Voice notes need a working AI key. Nothing was saved, and this isn't your recording's fault.",
+        503,
+      );
+    }
     if (!response.ok)
       throw new Error(
         `model returned ${response.status}: ${(await response.text()).slice(0, 200)}`,
