@@ -20,7 +20,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Calendar } from "@/components/ui/calendar";
 import {
   Popover,
@@ -30,10 +29,7 @@ import {
 import { Num } from "@/components/Num";
 import { RollingNumber } from "@/components/RollingNumber";
 import { useRefreshOnReturn } from "@/lib/use-refresh-on-return";
-import {
-  MirrorNotice,
-  type MirrorView,
-} from "@/components/MirrorNotice";
+import { MirrorNotice, type MirrorView } from "@/components/MirrorNotice";
 import { applySignalCorrection } from "@/lib/feedback";
 import { scoreFrom } from "@/lib/score";
 import { isQuietHour } from "@/lib/time";
@@ -85,11 +81,11 @@ type FrameStripDirection = -1 | 0 | 1;
 type Tab = "today" | "average";
 type OwnerAuthState = "idle" | "saving" | "error";
 
-type MetricCard = {
-  label: string;
-  value: number;
-  decimals: 0 | 1;
-  suffix: string;
+// The hero's headline number: today's (or the viewed day's) hours, or the
+// 7-day average, with its comparison line.
+type HeroMetric = {
+  value: number; // hours, shown to 1 decimal
+  unit: string; // trails the number, e.g. "h at the desk"
 } & Delta;
 
 type Armed = { field: "present" | "headphones"; value: boolean };
@@ -167,42 +163,33 @@ function editableSignalsFor(snapshot: SnapshotRow): EditableSignal[] {
   ];
 }
 
-function todayMetrics(
+function todayMetric(
   today: TodayStats,
   previous: TodayStats | null,
   deltaNote: string,
-): MetricCard[] {
-  return [
-    {
-      label: "Hours present",
-      value: today.hoursPresent,
-      decimals: 1,
-      suffix: "",
-      ...trend(
-        today.hoursPresent,
-        previous?.hoursPresent ?? null,
-        1,
-        deltaNote,
-      ),
-    },
-  ];
+): HeroMetric {
+  return {
+    value: today.hoursPresent,
+    unit: "h at the desk",
+    ...trend(today.hoursPresent, previous?.hoursPresent ?? null, 1, deltaNote),
+  };
 }
 
-function averageMetrics(
+function averageMetric(
   last7: AverageWindow,
   previous7: AverageWindow,
-): MetricCard[] {
+): HeroMetric {
   const baseline = previous7.days > 0 ? previous7 : null;
-  const note = "vs previous 7 days";
-  return [
-    {
-      label: "Hours present",
-      value: last7.hoursPresent,
-      decimals: 1,
-      suffix: "",
-      ...trend(last7.hoursPresent, baseline?.hoursPresent ?? null, 1, note),
-    },
-  ];
+  return {
+    value: last7.hoursPresent,
+    unit: "h a day, last 7 days",
+    ...trend(
+      last7.hoursPresent,
+      baseline?.hoursPresent ?? null,
+      1,
+      "vs previous 7 days",
+    ),
+  };
 }
 
 // Trailing affordance shown only once a tag is armed: a confirm check. Writes are
@@ -356,7 +343,8 @@ export function Dashboard({
   // the one rendered, force a real reload; soft router.refresh() has proven too
   // weak for this live dashboard path.
   useEffect(() => {
-    if ((!data.isToday && !mirror?.awaitingToday) || data.settings.paused) return;
+    if ((!data.isToday && !mirror?.awaitingToday) || data.settings.paused)
+      return;
 
     let checking = false;
     let reloading = false;
@@ -366,9 +354,12 @@ export function Dashboard({
       if (checking || reloading) return;
       checking = true;
       try {
-        const res = await fetch(`${mirror ? "/mirror-api/status" : "/api/status"}?t=${Date.now()}`, {
-          cache: "no-store",
-        });
+        const res = await fetch(
+          `${mirror ? "/mirror-api/status" : "/api/status"}?t=${Date.now()}`,
+          {
+            cache: "no-store",
+          },
+        );
         if (!res.ok) return;
         const body = (await res.json()) as { latestId: string | null };
         if (shouldReloadForLatestSnapshot(renderedLatestId, body.latestId)) {
@@ -538,18 +529,20 @@ export function Dashboard({
             100,
         )
       : 0);
-  const metrics =
+  const metric =
     tab === "today"
-      ? todayMetrics(
+      ? todayMetric(
           data.stats,
           data.previousStats,
           data.isToday ? "vs yesterday at this time" : "vs yesterday",
         )
-      : averageMetrics(data.averages.last7, data.averages.previous7);
+      : averageMetric(data.averages.last7, data.averages.previous7);
   const lastActualCaptureAt =
     mirror?.captureHealth.lastImageAt ??
     data.lastActualCaptureAt ??
-    (data.latest?.captureSource === "absent" ? null : data.latest?.capturedAt ?? null);
+    (data.latest?.captureSource === "absent"
+      ? null
+      : (data.latest?.capturedAt ?? null));
   // The snapshot as shown: the server row plus any optimistic correction, re-scored
   // exactly as the server will (same scoreFrom) so the hero score and status already
   // match before the background write lands.
@@ -1004,19 +997,74 @@ export function Dashboard({
             </div>
             <div className="flex items-end gap-6 sm:gap-8">
               <div className="min-w-0">
-                <p className="mb-2 text-[11px] font-medium tracking-[0.14em] text-zinc-500 uppercase">
-                  {data.isToday ? "Today" : data.viewDayLabel}
-                </p>
+                <LayoutGroup id="dashboard-tabs">
+                  <div className="-ml-2 mb-1 flex items-center gap-0.5">
+                    {(["today", "average"] as const).map((value) => (
+                      <motion.button
+                        key={value}
+                        type="button"
+                        onClick={() => setTab(value)}
+                        aria-pressed={tab === value}
+                        whileTap={reduceMotion ? undefined : { scale: 0.96 }}
+                        transition={motionTransition(reduceMotion, pressSpring)}
+                        className={cn(
+                          "relative rounded-full px-2 py-1 text-[11px] font-medium tracking-[0.14em] uppercase transition-colors duration-200",
+                          tab === value
+                            ? "text-zinc-950"
+                            : "text-zinc-500 hover:text-zinc-300",
+                        )}
+                      >
+                        {tab === value && (
+                          <motion.span
+                            layoutId={
+                              reduceMotion ? undefined : "dashboard-tab-active"
+                            }
+                            className="absolute inset-0 rounded-full bg-zinc-100"
+                            transition={motionTransition(
+                              reduceMotion,
+                              appSpring,
+                            )}
+                          />
+                        )}
+                        <span className="relative z-10">
+                          {value === "today"
+                            ? data.isToday
+                              ? "Today"
+                              : data.viewDayLabel
+                            : "Average"}
+                        </span>
+                      </motion.button>
+                    ))}
+                  </div>
+                </LayoutGroup>
                 <div className="flex items-end gap-1.5">
-                  <Num className="text-6xl leading-none font-semibold tracking-[-0.05em] text-zinc-50">
-                    {data.stats.hoursPresent.toFixed(1)}
-                  </Num>
-                  <span className="pb-1 text-lg text-zinc-500">h at the desk</span>
+                  <RollingNumber
+                    className="text-6xl leading-none font-semibold tracking-[-0.05em] text-zinc-50"
+                    value={metric.value}
+                    decimals={1}
+                  />
+                  <span className="pb-1 text-lg text-zinc-500">
+                    {metric.unit}
+                  </span>
                 </div>
                 <p className="mt-2 text-sm text-zinc-500">
-                  {selected
-                    ? frameTime(selected.capturedAt, data.timeZone)
-                    : data.statusState.lastCheckedText}
+                  {metric.delta ? (
+                    <>
+                      <Num
+                        className={cn(
+                          "font-medium",
+                          metric.deltaSign === "up" && "text-green-400",
+                          metric.deltaSign === "down" && "text-red-400",
+                          metric.deltaSign === "zero" && "text-zinc-400",
+                        )}
+                      >
+                        {metric.delta}
+                      </Num>{" "}
+                      {metric.deltaNote}
+                    </>
+                  ) : (
+                    metric.deltaNote
+                  )}
                 </p>
               </div>
               <div className="h-10 w-px bg-white/8" />
@@ -1028,7 +1076,9 @@ export function Dashboard({
                   <Num className="text-3xl leading-none font-semibold tracking-[-0.04em] text-zinc-200">
                     {String(detailPresentPct)}
                   </Num>
-                  <span className="pb-0.5 text-sm text-zinc-500">% present</span>
+                  <span className="pb-0.5 text-sm text-zinc-500">
+                    % present
+                  </span>
                 </div>
                 <p className="mt-2 text-sm text-transparent" aria-hidden>
                   &nbsp;
@@ -1038,6 +1088,10 @@ export function Dashboard({
             <p className="mt-3 text-xs text-zinc-500">
               <Num>{String(activeFrames.length)}</Num>{" "}
               {activeFrames.length === 1 ? "snapshot" : "snapshots"} this hour
+              {" · "}
+              {selected
+                ? frameTime(selected.capturedAt, data.timeZone)
+                : data.statusState.lastCheckedText}
             </p>
 
             {selectedSignals.length > 0 ? (
@@ -1155,76 +1209,6 @@ export function Dashboard({
             ) : null}
           </div>
 
-          <div>
-            <LayoutGroup id="dashboard-tabs">
-              <div className="mb-3 flex items-center gap-1">
-                {(["today", "average"] as const).map((value) => (
-                  <motion.button
-                    key={value}
-                    type="button"
-                    onClick={() => setTab(value)}
-                    whileTap={reduceMotion ? undefined : { scale: 0.96 }}
-                    transition={motionTransition(reduceMotion, pressSpring)}
-                    className={cn(
-                      "relative rounded-full px-3.5 py-2 text-sm transition-colors duration-200",
-                      tab === value ? "text-black" : "text-zinc-500",
-                    )}
-                  >
-                    {tab === value && (
-                      <motion.span
-                        layoutId={
-                          reduceMotion ? undefined : "dashboard-tab-active"
-                        }
-                        className="absolute inset-0 rounded-full bg-white"
-                        transition={motionTransition(reduceMotion, appSpring)}
-                      />
-                    )}
-                    <span className="relative z-10 capitalize">{value}</span>
-                  </motion.button>
-                ))}
-              </div>
-            </LayoutGroup>
-            <div className="grid grid-cols-1 gap-3">
-              {metrics.map((metric) => (
-                <Card
-                  key={metric.label}
-                  className="border border-white/[0.06] bg-card"
-                >
-                  <CardContent className="px-4 py-4">
-                    <p className="text-[11px] tracking-[0.14em] text-zinc-500 uppercase">
-                      {metric.label}
-                    </p>
-                    <p className="mt-3 text-4xl leading-none font-semibold tracking-[-0.04em] text-zinc-50">
-                      <RollingNumber
-                        value={metric.value}
-                        decimals={metric.decimals}
-                        suffix={metric.suffix}
-                      />
-                    </p>
-                    <p className="mt-2 text-xs text-zinc-500">
-                      {metric.delta ? (
-                        <>
-                          <Num
-                            className={cn(
-                              "font-medium",
-                              metric.deltaSign === "up" && "text-green-400",
-                              metric.deltaSign === "down" && "text-red-400",
-                              metric.deltaSign === "zero" && "text-zinc-400",
-                            )}
-                          >
-                            {metric.delta}
-                          </Num>{" "}
-                          {metric.deltaNote}
-                        </>
-                      ) : (
-                        metric.deltaNote
-                      )}
-                    </p>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
 
