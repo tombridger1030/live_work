@@ -64,3 +64,15 @@ test("a malformed day is refused before touching storage", async () => {
     TypeError,
   );
 });
+
+test("the public deployment lets the film route through to its own owner and token checks", async () => {
+  const { middleware } = await import("@/middleware");
+  const { NextRequest } = await import("next/server");
+  process.env.VERCEL = "1";
+  for (const method of ["GET", "PUT"]) {
+    const response = middleware(
+      new NextRequest("https://example.test/api/plan/timelapse/film", { method }),
+    );
+    expect(response.status).not.toBe(503);
+  }
+});
