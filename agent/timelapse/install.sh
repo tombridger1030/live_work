@@ -39,6 +39,8 @@ PLIST_EOF
 
 for label in "$CAPTURE_LABEL" "$FILM_LABEL"; do
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  # bootout returns before the job is gone; starting it again too soon fails with "5: Input/output error".
+  for _ in {1..50}; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.2; done
   launchctl bootstrap "gui/$(id -u)" "$AGENTS/$label.plist"
 done
 echo "Timelapse started. Frames: ~/Library/Application Support/Tally/frames  Films: ~/Movies/Tally"

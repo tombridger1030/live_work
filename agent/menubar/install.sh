@@ -37,4 +37,6 @@ cat > "$PLIST" <<PLIST_EOF
 </dict></plist>
 PLIST_EOF
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+# bootout returns before the job is gone; starting it again too soon fails with "5: Input/output error".
+for _ in {1..50}; do launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || break; sleep 0.2; done
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
