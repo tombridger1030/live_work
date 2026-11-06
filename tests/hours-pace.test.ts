@@ -13,11 +13,12 @@ test("late start remains behind a learned morning, and on-track work earns the h
   const context = learnHoursPace(history(), NOON, ZONE);
   const late = hoursPaceForGoal(context, 2.2, 9.8);
   expect(context.basis).toBe("successful");
-  expect(late.expectedHours).toBe(4.75);
-  expect(late.deltaHours).toBeCloseTo(-2.55);
+  // History starts at 8am, so by 12:45 about 59% of a usual day is done: 59% of 9.8 h.
+  expect(late.expectedHours).toBeCloseTo(5.81875);
+  expect(late.deltaHours).toBeCloseTo(-3.61875);
   expect(late.state).toBe("behind");
-  expect(Math.round(late.progress * 30)).toBe(14);
-  expect(hoursPaceForGoal(context, 4.75, 9.8)).toMatchObject({ progress: 1, state: "on pace" });
+  expect(Math.round(late.progress * 30)).toBe(11);
+  expect(hoursPaceForGoal(context, 5.9, 9.8)).toMatchObject({ progress: 1, state: "on pace" });
   expect(hoursPaceForGoal(context, 9.8, 9.8).state).toBe("done");
 });
 
@@ -46,12 +47,14 @@ test("stronger-day fallback excludes tiny goal-reaching days and exposes its bas
   expect(context.referenceDays).toEqual(days.slice(3));
 });
 
-test("sparse history is explicit, and day close always requires the full goal", () => {
+test("sparse history is explicit, and the day stays open until midnight", () => {
   const learning = learnHoursPace(history().slice(0, 2), NOON, ZONE);
   expect(hoursPaceForGoal(learning, 2.2, 9.8)).toMatchObject({ expectedHours: null, state: "learning" });
   expect(hoursPaceForGoal(learning, 2.2, 9.8).progress).toBeCloseTo(2.2 / 9.8);
-  const closed = learnHoursPace([], new Date("2026-10-15T06:00:00Z"), ZONE);
-  expect(hoursPaceForGoal(closed, 8, 9.8).expectedHours).toBe(9.8);
+  // 11:59pm: the working day runs to midnight, so it isn't closed yet.
+  const lastMinute = learnHoursPace([], new Date("2026-10-15T06:59:00Z"), ZONE);
+  expect(lastMinute.closed).toBe(false);
+  expect(lastMinute.elapsedHours).toBeCloseTo(17.98, 2);
 });
 
 test("before work is expected, zero hours are neutral and earn no points", () => {
@@ -63,8 +66,8 @@ test("before work is expected, zero hours are neutral and earn no points", () =>
 
 test("local dates and wall-clock pace survive midnight and DST", () => {
   expect(learnHoursPace(history(), new Date("2026-10-15T00:30:00Z"), ZONE).day).toBe("2026-10-14");
-  expect(learnHoursPace([], new Date("2026-10-14T16:45:00Z"), "America/New_York").elapsedHours).toBe(4.75);
-  expect(learnHoursPace([], new Date("2026-11-02T17:45:00Z"), "America/New_York").elapsedHours).toBe(4.75);
+  expect(learnHoursPace([], new Date("2026-10-14T16:45:00Z"), "America/New_York").elapsedHours).toBe(6.75);
+  expect(learnHoursPace([], new Date("2026-11-02T17:45:00Z"), "America/New_York").elapsedHours).toBe(6.75);
 });
 
 test("capture extraction deduplicates 1000 frames and excludes other days and quiet hours", () => {
@@ -86,7 +89,7 @@ test("the ledger and optimistic away edits keep live pace, while past and weekly
   const paced = reassembleLedger(data, {}, undefined, context);
   const today = paced.days.find((day) => day.day === data.today)!;
   expect(today.targets?.hours).toBe(10.9); // 48.7 h left / 4.5 days
-  expect(today.scoreParts?.hours).toBe(14);
+  expect(today.scoreParts?.hours).toBe(10); // 2.2 of 6.47 expected (10.9 h x 59%)
   expect(today.hoursPace?.state).toBe("behind");
   expect(paced.days[1]).toEqual(data.days[1]);
   expect(paced.weeks[0].scoreParts).toEqual(data.weeks[0].scoreParts);
@@ -95,6 +98,6 @@ test("the ledger and optimistic away edits keep live pace, while past and weekly
   expect(edited.hoursPaceContext).toEqual(context);
   expect(edited.days[2].creditedHours).toBe(3.2);
   expect(edited.days[2].hoursPace?.expectedHours).toBe(today.hoursPace?.expectedHours);
-  expect(edited.days[2].scoreParts?.hours).toBe(20);
+  expect(edited.days[2].scoreParts?.hours).toBe(15); // 3.2 of 6.47 expected
   expect(() => reassembleLedger(data, {}, undefined, { ...context, day: "2026-10-13" })).toThrow();
 });

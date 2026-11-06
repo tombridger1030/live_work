@@ -26,6 +26,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { DayFilm } from "@/components/DayFilm";
 import { Num } from "@/components/Num";
 import { RollingNumber } from "@/components/RollingNumber";
 import { useRefreshOnReturn } from "@/lib/use-refresh-on-return";
@@ -793,6 +794,7 @@ export function Dashboard({
             whole page into a sideways scroll on a phone. */}
         <div ref={topPanelRef} className="min-w-0">
           <div className="relative aspect-[4/3] max-h-[520px] w-full overflow-hidden rounded-2xl outline outline-1 -outline-offset-1 outline-white/10">
+            <DayFilm day={data.viewDay} />
             {selected?.thumbUrl ? (
               <AnimatePresence initial={false}>
                 <motion.img

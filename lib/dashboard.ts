@@ -88,7 +88,7 @@ function criticalHourCount(hourly: HourlyCheckin[]): number {
 }
 
 export function dayStats(snapshots: SnapshotRow[], hourly: HourlyCheckin[]): TodayStats {
-  // Only the 8am–11pm scoring window counts toward the day; hours outside it
+  // Only the 6am-midnight scoring window counts toward the day; hours outside it
   // (overnight, late night) are shown elsewhere but never scored.
   const scoped = snapshots.filter((snapshot) => isScoringHour(localHour(new Date(snapshot.capturedAt))));
   const presentSnapshots = scoped.filter((snapshot) => snapshot.present);

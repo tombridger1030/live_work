@@ -1092,7 +1092,7 @@ export async function daysWithData(): Promise<string[]> {
 /**
  * Per-day focus aggregates over the most recent `limit` days that have data,
  * newest first. Each day's `avgScore`/`presentPct` is the mean across its
- * recorded hourly check-ins **within the 8am–11pm scoring window**; hours
+ * recorded hourly check-ins **within the 6am-midnight scoring window**; hours
  * outside it never count toward the day's score. Days with no scoring-window
  * check-ins are absent (the caller renders them as empty cells).
  */

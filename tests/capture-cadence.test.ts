@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { GET as getStatus } from "@/app/api/status/route";
 import { POST as purgeAfkOverflow } from "@/app/api/purge-afk-overflow/route";
 import {
@@ -149,7 +149,7 @@ test("captureCadenceFor resets the away streak at the morning capture start", ()
   const latest = snapshot("overnight-away", "2026-06-20T00:30:00.000Z", "away");
 
   expect(
-    captureCadenceFor(latest, [latest], new Date("2026-06-20T08:05:00.000Z")),
+    captureCadenceFor(latest, [latest], new Date("2026-06-20T06:05:00.000Z")),
   ).toEqual({
     due: true,
     intervalMinutes: 5,
@@ -237,6 +237,8 @@ test("shouldStoreCaptureResult suppresses redundant away ticks between due sampl
 });
 
 test("status route reports AFK backoff state", async () => {
+  // Midday, so the morning reset (which caps the away streak) can't land in the 35 minutes.
+  setSystemTime(new Date("2026-06-20T12:00:00.000Z"));
   const now = Date.now();
   await saveStoredSnapshot(new Date(now - 35 * 60_000), "away");
   await saveStoredSnapshot(new Date(now - 5 * 60_000), "away");
@@ -250,6 +252,7 @@ test("status route reports AFK backoff state", async () => {
   expect(body.capture.due).toBe(false);
   expect(body.capture.intervalMinutes).toBe(15);
   expect(body.capture.awayMinutes).toBeGreaterThanOrEqual(30);
+  setSystemTime();
 });
 
 test("skippedSnapshotsForCaptureCadence thins historical away runs", () => {

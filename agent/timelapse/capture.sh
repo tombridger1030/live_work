@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Records the day's timelapse. This job always runs, but the camera is only used from
 # the first check-in of the day that sees the owner until they press End or midnight.
-# Then it makes the film and opens it. Frames stay on this
-# Mac; the film maker drops the time nobody was at the desk.
+# Then it makes the film and uploads it to Tally, where the owner watches it. Frames
+# stay on this Mac; the film maker drops the time nobody was at the desk.
 #
 # imagesnap runs directly from zsh on purpose: under launchd the camera permission
 # belongs to this chain, and a bun parent is denied (see agent/run-capture.sh).
@@ -44,12 +44,11 @@ notify() {
 
 # Named by the day recorded, because at midnight "today" is already the next day.
 make_film() {
-  local out
-  if out="$("$FILM" export "$run_day" 16:9 2>/dev/null)" && [ "$out" != "" ]; then
-    /usr/bin/open "$out"
-    "$FILM" export "$run_day" 9:16 >/dev/null 2>&1
+  local problem
+  if problem="$("$FILM" publish "$run_day" 2>&1 >/dev/null)"; then
+    notify "Your film is ready. Watch it in Tally."
   else
-    notify "No film today: no frames were taken. Is your camera plugged in?"
+    notify "${problem#tally-film: }"
   fi
 }
 

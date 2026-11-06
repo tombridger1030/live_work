@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Starts the timelapse: a frame every 10 seconds, and a film every night at 00:30
-# (and at login, for any night the Mac was asleep). Frames and films stay on this
-# Mac. Run the menu bar's install.sh first, since that builds the film maker into
-# Tally.app.
+# (and at login, for any night the Mac was asleep). Frames stay on this Mac; each
+# day's film is also uploaded to Tally, privately, to watch there. Run the menu bar's
+# install.sh first, since that builds the film maker into Tally.app.
 set -euo pipefail
 
 HERE="${0:A:h}"

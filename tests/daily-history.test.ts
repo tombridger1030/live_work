@@ -46,16 +46,15 @@ test("dailyHistory caps results at the requested limit, keeping the most recent 
   expect(history.map((entry) => entry.day)).toEqual(["2026-06-12", "2026-06-11"]);
 });
 
-test("dailyHistory only counts the 8am-11pm scoring window", async () => {
-  await saveHourlyCheckin(checkin("2026-06-14", 1, 90, 100)); // 1am — excluded
-  await saveHourlyCheckin(checkin("2026-06-14", 7, 90, 100)); // 7am — excluded
-  await saveHourlyCheckin(checkin("2026-06-14", 8, 8, 0)); // 8am — counts (away)
-  await saveHourlyCheckin(checkin("2026-06-14", 22, 60, 80)); // 10pm — counts
-  await saveHourlyCheckin(checkin("2026-06-14", 23, 90, 100)); // 11pm — excluded
+test("dailyHistory only counts the 6am-midnight scoring window", async () => {
+  await saveHourlyCheckin(checkin("2026-06-14", 0, 90, 100)); // midnight — excluded
+  await saveHourlyCheckin(checkin("2026-06-14", 5, 90, 100)); // 5am — excluded
+  await saveHourlyCheckin(checkin("2026-06-14", 6, 8, 0)); // 6am — counts (away)
+  await saveHourlyCheckin(checkin("2026-06-14", 23, 60, 80)); // 11pm — counts
 
   const history = await dailyHistory(10);
 
-  // Only hours 8 and 22 count: avg (8+60)/2 = 34, present (0+80)/2 = 40, 2 hours.
+  // Only hours 6 and 23 count: avg (8+60)/2 = 34, present (0+80)/2 = 40, 2 hours.
   expect(history[0]).toEqual({ day: "2026-06-14", avgScore: 34, presentPct: 40, hours: 2 });
 });
 

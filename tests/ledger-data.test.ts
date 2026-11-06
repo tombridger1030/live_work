@@ -670,7 +670,7 @@ test("the reported Friday: 59 today, and the weekend plan if today's numbers are
   ]);
 });
 
-test("a weekend day never asks more hours than the 8am-11pm window can count", () => {
+test("a catch-up weekend day never asks more hours than its 8am-11pm window could count", () => {
   // The live week after Friday: 102 of 200 requests, 27.1 of 55 hours.
   const days = dayRange("2026-10-19", "2026-10-25");
   const sent = [40, 0, 0, 14, 48];

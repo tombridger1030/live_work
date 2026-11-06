@@ -196,7 +196,7 @@ export function PlanPage({ data, initialView }: { data: PlanPageData; initialVie
               onClick={() => setView(option)}
               className={cn("min-h-8 rounded-md px-3 transition-colors", view === option ? "bg-white/10 text-zinc-100" : "text-zinc-500 hover:text-zinc-200")}
             >
-              {option === "week" ? "Week" : "Plan and what happened"}
+              {option === "week" ? "Week" : "Evening recap"}
             </button>
           ))}
         </div>

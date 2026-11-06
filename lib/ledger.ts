@@ -24,7 +24,6 @@ import {
 } from "@/lib/outreach-pace";
 import {
   captureIntervalMinutes,
-  scoringHoursPerDay,
   shiftDay,
   weekStartForDay,
 } from "@/lib/time";
@@ -57,7 +56,7 @@ export type WeeklyTargets = {
  * One day's bars, each its catch-up share of its own week's goal (see
  * `catchUpBar` in lib/outreach-pace.ts): outreach in whole messages, planned
  * Monday to Friday, hours in tenths, planned on every day with Sunday at half
- * and capped on a weekend at what one day can count (`scoringHoursPerDay`, 15).
+ * and capped on a weekend at what one day could count then (`CATCH_UP_WEEKEND_HOURS_CAP`, 15).
  * A weekday is scored against them (`LedgerDay.targets`); a weekend only shows
  * them as what is left to catch up (`LedgerDay.catchUp`) and is never scored.
  */
@@ -493,6 +492,12 @@ const ZERO_TALLY: OutreachTally = {
   connectionRequests: 0,
 };
 
+/**
+ * What one day could count while catch-up bars were in use (before 2026-11-02): the
+ * 8am-11pm window those weeks had. Frozen so the 6am-midnight day doesn't rewrite them.
+ */
+const CATCH_UP_WEEKEND_HOURS_CAP = 15;
+
 // One day's bars against its week's goal, given what earlier days logged. A
 // weekend's hours stop at what one day can count (owner, 2026-10-24), so a
 // week too far behind ends short instead of asking the impossible.
@@ -513,7 +518,7 @@ function dayBars(
   });
   return {
     outreach,
-    hours: isWeekday(day) ? hours : Math.min(hours, scoringHoursPerDay),
+    hours: isWeekday(day) ? hours : Math.min(hours, CATCH_UP_WEEKEND_HOURS_CAP),
   };
 }
 

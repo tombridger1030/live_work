@@ -101,19 +101,19 @@ export function previousHourWindow(now = new Date()): {
 }
 
 // Overnight quiet window: no capture happens and these hours are hidden on the
-// timeline. Half-open [start, end) in local time, so 1am–7:59am is quiet and
-// capture resumes at 8am (the working day runs 8am→12am, dark in between). Single
-// source for both the agent and the page.
-export const quietHourStart = 1;
-export const quietHourEnd = 8;
+// timeline. Half-open [start, end) in local time, so midnight–5:59am is quiet and
+// capture resumes at 6am (the working day runs 6am→12am, the owner's minimum sleep
+// in between). Single source for both the agent and the page.
+export const quietHourStart = 0;
+export const quietHourEnd = 6;
 
 export function isQuietHour(hour: number): boolean {
   return hour >= quietHourStart && hour < quietHourEnd;
 }
 
 // Minutes elapsed since the most recent morning capture start (quietHourEnd,
-// 8am local). Hours before 8am (the past-midnight tail plus the quiet window)
-// belong to the PREVIOUS working day, so their morning is yesterday's 8am and
+// 6am local). Hours before 6am (the quiet window)
+// belong to the PREVIOUS working day, so their morning is yesterday's 6am and
 // overnight away streaks stay intact. This is the daily AFK reset boundary:
 // capture cadence never carries an away streak across it, so a fresh morning
 // always starts at the 5-minute cadence no matter how long the machine sat
@@ -134,13 +134,12 @@ export function isQuietNow(
   return isQuietHour(localHour(now, timeZone));
 }
 
-// Productive scoring window: only 8am–11pm contributes to a day's average score
-// and stats. Hours outside it (incl. the overnight quiet window and late night)
-// are still captured/shown but never counted toward the day's score. Half-open
-// [start, end) in local time, so 8am..10:59pm count and 11pm closes the day.
-export const scoringStartHour = 8;
-export const scoringEndHour = 23;
-/** The most hours one day can count: the window's length, 15. */
+// Productive scoring window: 6am to midnight contributes to a day's average score
+// and stats, the same span as the working day. Half-open [start, end) in local
+// time, so 6am..11:59pm count and midnight closes the day.
+export const scoringStartHour = 6;
+export const scoringEndHour = 24;
+/** The most hours one day can count: the window's length, 18. */
 export const scoringHoursPerDay = scoringEndHour - scoringStartHour;
 
 export function isScoringHour(hour: number): boolean {

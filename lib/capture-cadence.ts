@@ -49,7 +49,7 @@ function intervalFor(awayMinutes: number | null): CaptureCadence["intervalMinute
  * or null. Postconditions: present/locked-in work uses the normal 5-minute
  * cadence; a consecutive away streak backs off to 15 minutes after 30 minutes
  * away and 30 minutes after an hour away. The streak is clamped at the morning
- * capture start (8am local), so a new working day always begins back on the
+ * capture start (6am local), so a new working day always begins back on the
  * 5-minute cadence regardless of how long the previous absence ran.
  */
 export function captureCadenceFor(

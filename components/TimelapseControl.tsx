@@ -110,7 +110,7 @@ export function TimelapseControl() {
               role="status"
               className="hidden whitespace-nowrap text-zinc-400 sm:inline"
             >
-              Your film opens on your Mac in a minute.
+              Making your film. Watch it above today's photo.
             </span>
           ) : null}
           <Button

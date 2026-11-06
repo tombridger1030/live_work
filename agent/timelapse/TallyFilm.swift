@@ -1,9 +1,10 @@
-// Makes Tally's timelapse films on this Mac. No network except reading the day's
-// check-ins, and nothing leaves the Mac unless the owner exports and posts it.
+// Makes Tally's timelapse films on this Mac. Frames never leave the Mac; a finished
+// day film is uploaded to Tally, privately, so the owner can watch it there.
 //
 //   tally-film build            film every past day with frames and no film yet
 //   tally-film day YYYY-MM-DD   rebuild one day's film, today included
 //   tally-film export today|week|push|YYYY-MM-DD 16:9|9:16    prints the file's path
+//   tally-film publish YYYY-MM-DD    rebuild one day's film and upload both shapes to Tally
 //
 // Time the owner was away is dropped by reading the 5-minute check-ins, not by
 // checking every frame. The clock and hours are burned in; task names never are.
@@ -16,6 +17,11 @@ let outputWidth = 1280
 let outputHeight = 720
 let framesPerSecond: Int32 = 30
 let secondsPerFrame = 10.0
+/// A day film runs at most this long however long the day was: frames are thinned evenly.
+let filmSeconds = 15
+let maxFilmFrames = filmSeconds * Int(framesPerSecond)
+/// Keeps a 15-second film near 3.75 MB, under Tally's 4.4 MB upload cap.
+let filmBitsPerSecond = 2_000_000
 /// A check-in stands for this long after itself, matching the 5-minute cadence.
 let checkInSpanMinutes = 5
 /// Frames stay this long after their film exists, in case a film needs rebuilding.
@@ -120,16 +126,22 @@ func drawCaption(_ context: CGContext, clock: String, hours: String) {
   NSGraphicsContext.restoreGraphicsState()
 }
 
-func pixelBuffer(pool: CVPixelBufferPool, image: CGImage, clock: String, hours: String) -> CVPixelBuffer? {
+/// The phone shape is the wide film's middle, so the caption and face stay in frame.
+let tallWidth = (outputHeight * 9 / 16) & ~1
+
+/// Draws one frame into a buffer `width` wide. Every shape is laid out as the wide
+/// frame and then cropped to its middle, so all shapes show the same picture.
+func pixelBuffer(pool: CVPixelBufferPool, width bufferWidth: Int, image: CGImage, clock: String, hours: String) -> CVPixelBuffer? {
   var buffer: CVPixelBuffer?
   guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { return nil }
   CVPixelBufferLockBaseAddress(buffer, [])
   defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
   guard let context = CGContext(
-    data: CVPixelBufferGetBaseAddress(buffer), width: outputWidth, height: outputHeight, bitsPerComponent: 8,
+    data: CVPixelBufferGetBaseAddress(buffer), width: bufferWidth, height: outputHeight, bitsPerComponent: 8,
     bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
   ) else { return nil }
+  context.translateBy(x: -CGFloat(outputWidth - bufferWidth) / 2, y: 0)
   // Fill the frame, cropping rather than leaving bars if the camera's shape differs.
   let scale = max(CGFloat(outputWidth) / CGFloat(image.width), CGFloat(outputHeight) / CGFloat(image.height))
   let width = CGFloat(image.width) * scale
@@ -139,56 +151,93 @@ func pixelBuffer(pool: CVPixelBufferPool, image: CGImage, clock: String, hours: 
   return buffer
 }
 
-/// Writes one day's film over any earlier one. Returns false with nothing to film.
-func buildDay(_ day: String) -> Bool {
-  guard let readings = checkIns(day: day) else { fail("couldn't read check-ins for \(day); try again later") }
-  var frames = keptFrames(day: day, checkIns: readings)
-  // No check-in vouching for any frame means the check-ins failed, not that the owner
-  // pressed Start and sat elsewhere all day. A film with some away time beats no film.
-  if frames.isEmpty { frames = keptFrames(day: day, checkIns: everyMinutePresent) }
-  guard !frames.isEmpty else { return false }
-  try? FileManager.default.createDirectory(at: daysFolder, withIntermediateDirectories: true)
-  let target = daysFolder.appendingPathComponent("\(day).mp4")
-  let partial = daysFolder.appendingPathComponent(".\(day).partial.mp4")
-  try? FileManager.default.removeItem(at: partial)
-
-  guard let writer = try? AVAssetWriter(outputURL: partial, fileType: .mp4) else { fail("couldn't start the film") }
-  let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: outputWidth, AVVideoHeightKey: outputHeight,
-  ])
-  input.expectsMediaDataInRealTime = false
-  let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-    kCVPixelBufferWidthKey as String: outputWidth, kCVPixelBufferHeightKey as String: outputHeight,
-  ])
-  writer.add(input)
-  writer.startWriting()
-  writer.startSession(atSourceTime: .zero)
-
-  let timeFormatter = DateFormatter()
-  timeFormatter.dateFormat = "HH:mm"
+/// One film file being written: written beside its target, moved over it only when complete.
+final class FilmWriter {
+  let width: Int
+  let target: URL
+  let partial: URL
+  let writer: AVAssetWriter
+  let input: AVAssetWriterInput
+  let adaptor: AVAssetWriterInputPixelBufferAdaptor
   var written: Int64 = 0
-  for frame in frames {
-    guard let source = CGImageSourceCreateWithURL(frame.url as CFURL, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let pool = adaptor.pixelBufferPool else { continue }
-    let hours = Double(written) * secondsPerFrame / 3600
-    guard let buffer = pixelBuffer(pool: pool, image: image, clock: timeFormatter.string(from: frame.date), hours: String(format: "%.1f h at the desk", hours)) else { continue }
+
+  init(width: Int, target: URL) {
+    self.width = width
+    self.target = target
+    partial = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).partial.mp4")
+    try? FileManager.default.removeItem(at: partial)
+    guard let writer = try? AVAssetWriter(outputURL: partial, fileType: .mp4) else { fail("couldn't start the film") }
+    self.writer = writer
+    input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+      AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: outputHeight,
+      AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: filmBitsPerSecond],
+    ])
+    input.expectsMediaDataInRealTime = false
+    adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+      kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+      kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: outputHeight,
+    ])
+    writer.add(input)
+    writer.startWriting()
+    writer.startSession(atSourceTime: .zero)
+  }
+
+  func append(image: CGImage, clock: String, hours: String) {
+    guard let pool = adaptor.pixelBufferPool,
+      let buffer = pixelBuffer(pool: pool, width: width, image: image, clock: clock, hours: hours) else { return }
     while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
     adaptor.append(buffer, withPresentationTime: CMTime(value: written, timescale: framesPerSecond))
     written += 1
   }
-  guard written > 0 else {
-    writer.cancelWriting()
-    return false
+
+  /// False when no frame was written; then nothing replaces the earlier film.
+  func finish(day: String) -> Bool {
+    guard written > 0 else {
+      writer.cancelWriting()
+      return false
+    }
+    input.markAsFinished()
+    let done = DispatchSemaphore(value: 0)
+    writer.finishWriting { done.signal() }
+    done.wait()
+    guard writer.status == .completed else { fail("film failed for \(day): \(writer.error?.localizedDescription ?? "unknown")") }
+    try? FileManager.default.removeItem(at: target)
+    do { try FileManager.default.moveItem(at: partial, to: target) } catch { fail("couldn't save the film for \(day)") }
+    return true
   }
-  input.markAsFinished()
-  let done = DispatchSemaphore(value: 0)
-  writer.finishWriting { done.signal() }
-  done.wait()
-  guard writer.status == .completed else { fail("film failed for \(day): \(writer.error?.localizedDescription ?? "unknown")") }
-  try? FileManager.default.removeItem(at: target)
-  do { try FileManager.default.moveItem(at: partial, to: target) } catch { fail("couldn't save the film for \(day)") }
-  return true
+}
+
+func wideFilm(_ day: String) -> URL { daysFolder.appendingPathComponent("\(day).mp4") }
+func tallFilm(_ day: String) -> URL { daysFolder.appendingPathComponent("\(day)-9x16.mp4") }
+
+/// Writes one day's film, wide and tall, over any earlier one. Returns false with nothing to film.
+func buildDay(_ day: String) -> Bool {
+  guard let readings = checkIns(day: day) else { fail("couldn't read check-ins for \(day); try again later") }
+  var kept = keptFrames(day: day, checkIns: readings)
+  // No check-in vouching for any frame means the check-ins failed, not that the owner
+  // pressed Start and sat elsewhere all day. A film with some away time beats no film.
+  if kept.isEmpty { kept = keptFrames(day: day, checkIns: everyMinutePresent) }
+  guard !kept.isEmpty else { return false }
+  // Evenly spaced frames, each carrying how many desk frames came before it, so the
+  // hours caption stays true while the film stays short.
+  let step = max(1.0, Double(kept.count) / Double(maxFilmFrames))
+  let frames = stride(from: 0.0, to: Double(kept.count), by: step).map { position -> (url: URL, date: Date, deskFrames: Int) in
+    let index = Int(position)
+    return (kept[index].url, kept[index].date, index + 1)
+  }
+  try? FileManager.default.createDirectory(at: daysFolder, withIntermediateDirectories: true)
+  let writers = [FilmWriter(width: outputWidth, target: wideFilm(day)), FilmWriter(width: tallWidth, target: tallFilm(day))]
+
+  let timeFormatter = DateFormatter()
+  timeFormatter.dateFormat = "HH:mm"
+  for frame in frames {
+    guard let source = CGImageSourceCreateWithURL(frame.url as CFURL, nil),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
+    let hours = String(format: "%.1f h at the desk", Double(frame.deskFrames) * secondsPerFrame / 3600)
+    let clock = timeFormatter.string(from: frame.date)
+    for writer in writers { writer.append(image: image, clock: clock, hours: hours) }
+  }
+  return writers.map { $0.finish(day: day) }.allSatisfy { $0 }
 }
 
 /// Films any past day that has frames and no film, then clears frames old enough.
@@ -196,7 +245,7 @@ func buildMissing() {
   let today = dayFormatter.string(from: Date())
   let days = ((try? FileManager.default.contentsOfDirectory(atPath: framesRoot.path)) ?? []).filter { dayFormatter.date(from: $0) != nil }.sorted()
   for day in days where day < today {
-    let film = daysFolder.appendingPathComponent("\(day).mp4")
+    let film = wideFilm(day)
     if !FileManager.default.fileExists(atPath: film.path) { _ = buildDay(day) }
     let age = Calendar.current.dateComponents([.day], from: dayFormatter.date(from: day)!, to: Date()).day ?? 0
     if FileManager.default.fileExists(atPath: film.path), age > keepFramesDays {
@@ -228,7 +277,7 @@ func export(range: String, shape: String) -> URL {
   _ = buildDay(last)
   if first > last { first = last }
   let films = ((try? FileManager.default.contentsOfDirectory(atPath: daysFolder.path)) ?? [])
-    .filter { $0.hasSuffix(".mp4") && !$0.hasPrefix(".") && String($0.dropLast(4)) >= first && String($0.dropLast(4)) <= last }
+    .filter { $0.hasSuffix(".mp4") && !$0.hasPrefix(".") && dayFormatter.date(from: String($0.dropLast(4))) != nil && String($0.dropLast(4)) >= first && String($0.dropLast(4)) <= last }
     .sorted()
   guard !films.isEmpty else { fail("No frames yet for this range. Start the timelapse and sit at your desk for a bit.") }
 
@@ -250,7 +299,6 @@ func export(range: String, shape: String) -> URL {
   session.outputURL = target
   session.outputFileType = .mp4
   if shape == "9:16" {
-    let tallWidth = (outputHeight * 9 / 16) & ~1
     let video = AVMutableVideoComposition()
     video.renderSize = CGSize(width: tallWidth, height: outputHeight)
     video.frameDuration = CMTime(value: 1, timescale: framesPerSecond)
@@ -269,14 +317,46 @@ func export(range: String, shape: String) -> URL {
   return target
 }
 
+/// Sends one file to Tally's private film store. False when the upload failed.
+func upload(_ file: URL, day: String, shape: String) -> Bool {
+  let base = environment["TALLY_BASE_URL"] ?? "https://tally-focus.vercel.app"
+  guard let token = appToken(), let body = FileManager.default.contents(atPath: file.path),
+    let url = URL(string: "\(base)/api/plan/timelapse/film?day=\(day)&shape=\(shape)") else { return false }
+  var request = URLRequest(url: url, timeoutInterval: 120)
+  request.httpMethod = "PUT"
+  request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+  request.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
+  let done = DispatchSemaphore(value: 0)
+  var saved = false
+  URLSession.shared.uploadTask(with: request, from: body) { _, response, _ in
+    saved = (response as? HTTPURLResponse)?.statusCode == 204
+    done.signal()
+  }.resume()
+  done.wait()
+  return saved
+}
+
+/// Rebuilds the day's film and uploads it wide and tall. Fails loudly if either upload doesn't land.
+func publish(_ day: String) -> URL {
+  guard dayFormatter.date(from: day) != nil else { fail("publish needs a day, YYYY-MM-DD") }
+  guard buildDay(day) else { fail("No frames yet for \(day). Is your camera plugged in?") }
+  let wide = wideFilm(day)
+  guard upload(wide, day: day, shape: "16x9"), upload(tallFilm(day), day: day, shape: "9x16") else {
+    fail("the film for \(day) is on this Mac but didn't reach Tally")
+  }
+  return wide
+}
+
 let arguments = CommandLine.arguments
 switch arguments.count > 1 ? arguments[1] : "" {
 case "build":
   buildMissing()
 case "day" where arguments.count == 3:
-  print(buildDay(arguments[2]) ? daysFolder.appendingPathComponent("\(arguments[2]).mp4").path : "nothing to film")
+  print(buildDay(arguments[2]) ? wideFilm(arguments[2]).path : "nothing to film")
+case "publish" where arguments.count == 3:
+  print(publish(arguments[2]).path)
 case "export" where arguments.count == 4:
   print(export(range: arguments[2], shape: arguments[3]).path)
 default:
-  fail("usage: tally-film build | day YYYY-MM-DD | export today|week|push|YYYY-MM-DD 16:9|9:16")
+  fail("usage: tally-film build | day YYYY-MM-DD | publish YYYY-MM-DD | export today|week|push|YYYY-MM-DD 16:9|9:16")
 }
