@@ -1,5 +1,10 @@
 import { newTouches } from "@/lib/ledger-fields";
-import type { DaySends, LedgerDay, SendProgress } from "@/lib/ledger";
+import type {
+  DaySends,
+  LedgerDay,
+  SendProgress,
+  TargetSends,
+} from "@/lib/ledger";
 import { outreachGoalUnit, type OutreachGoal } from "@/lib/outreach-pace";
 
 export type ProgressState = "behind" | "on pace" | "done";
@@ -58,12 +63,20 @@ export const TOUCH_LABELS = {
   secondTouches: "2nd touches", // LinkedIn follow-ups
 } as const;
 
+// The owner's names for the four outreach targets (2026-11-14).
+export const TARGET_LABELS = {
+  emails: "Cold emails",
+  connectionRequests: "LinkedIn requests",
+  acceptFollowUps: "LinkedIn follow-ups",
+  warmReachouts: "Warm reach-outs",
+} as const satisfies Record<keyof TargetSends, string>;
+
 /**
- * A weekday's sends in display order, named the way the owner names them:
- * new outreach by its bar's unit ("Requests" or "Emails + requests"), then
- * 1st touches, 2nd touches, and "Replies". A day before the channel split
- * (a combined "touches" bar) tracked only new touches, so it shows just
- * "Touches".
+ * A day's sends in display order, named the way the owner names them. From
+ * Nov 16, 2026 the four targets. Before then, new outreach by its bar's unit
+ * ("Requests" or "Emails + requests"), then 1st touches, 2nd touches, and
+ * "Replies". A day before the channel split (a combined "touches" bar)
+ * tracked only new touches, so it shows just "Touches".
  *
  * @param outreachBar the day's own outreach bar (`targets.outreach`)
  */
@@ -71,6 +84,11 @@ export function sendLines(
   sends: DaySends,
   outreachBar: OutreachGoal,
 ): { label: string; progress: SendProgress }[] {
+  if (!("outreach" in sends)) {
+    return (Object.keys(TARGET_LABELS) as (keyof TargetSends)[]).map(
+      (key) => ({ label: TARGET_LABELS[key], progress: sends[key] }),
+    );
+  }
   const unit = outreachGoalUnit(outreachBar);
   const outreach = {
     label: unit.charAt(0).toUpperCase() + unit.slice(1),

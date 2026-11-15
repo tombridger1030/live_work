@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { getOptionalEnv } from "@/lib/env";
 import { syncCortalActivity } from "@/lib/github-activity";
+import { newOutreachSends } from "@/lib/ledger";
 import { getDisplayedLedger } from "@/lib/ledger-server";
 import {
   appendNudgeMessage,
@@ -368,11 +369,10 @@ export async function evaluateAndNudge(now: Date = new Date()): Promise<void> {
 
   // Pace against the same assembled ledger the board shows (the deployed
   // overlay included), so a nudge can never disagree with the day report: the
-  // day's new outreach (requests), where bonus emails never count. Saturday
-  // and Sunday carry no sends, so no checkpoint fires then.
+  // day's new outreach, where bonus emails never count.
   const ledger = await getDisplayedLedger(now);
   const todayRow = ledger?.days.find((day) => day.day === today) ?? null;
-  const outreach = todayRow?.sends?.outreach ?? null;
+  const outreach = todayRow?.sends ? newOutreachSends(todayRow.sends) : null;
   const dailyOutreachTarget = outreach?.required ?? null;
   const outreachSent = outreach?.done ?? 0;
 

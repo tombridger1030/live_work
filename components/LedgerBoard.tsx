@@ -1,15 +1,14 @@
 "use client";
 
-import { Pencil } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { scoreWeights, type LedgerData, type LedgerDay } from "@/lib/ledger";
+import { TARGET_LABELS } from "@/lib/ledger-ui";
 import { shiftDay } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 /** The last day of the current two-month push; the grid always runs through it. */
 const PUSH_END_DAY = "2027-01-03";
-const MEETINGS_PER_MESSAGE_GOAL = 0.25;
 const WEEKDAY_ROW_LABELS = ["M", "", "W", "", "F", "", "S"];
 const HEAT_FULL_WEEKEND_HOURS = 10;
 
@@ -101,14 +100,13 @@ function HoursPerWeek({ weeks, goal }: { weeks: { label: string; hours: number }
 
 /**
  * The Ledger on one screen: this week's numbers, every day through the push as a
- * heat grid with one day explained beside it, then outreach and weekly hours.
- * Hovering a square explains it; clicking opens that day to edit. Drafts belong
- * to the caller, so `data` here already includes unsaved edits.
+ * heat grid with one day explained beside it, then today's outreach targets and
+ * weekly hours. Hovering a square explains it; clicking opens that day to edit.
+ * Drafts belong to the caller, so `data` here already includes unsaved edits.
  */
-export function LedgerBoard({ data, onOpenDay, onEditGoals }: {
+export function LedgerBoard({ data, onOpenDay }: {
   data: LedgerData;
   onOpenDay: (day: string) => void;
-  onEditGoals: () => void;
 }) {
   const [focusDay, setFocusDay] = useState(data.today);
   const days = new Map(data.days.map((day) => [day.day, day]));
@@ -127,15 +125,20 @@ export function LedgerBoard({ data, onOpenDay, onEditGoals }: {
   const bestDay = Math.max(0, ...worked.map((day) => day.creditedHours));
   const bestWeek = Math.max(0, ...elapsedWeeks.map((candidate) => candidate.creditedHours));
 
-  const funnel = data.funnel.linkedin;
-  const step = (key: string) => funnel.find((candidate) => candidate.key === key);
-  const funnelShown = ["requests", "accepted", "messaged", "meetings"].map(step).filter((candidate) => candidate !== undefined);
-  const messaged = step("messaged")?.count ?? 0;
-  const meetings = step("meetings")?.count ?? 0;
-  const meetingRate = messaged > 0 ? meetings / messaged : null;
+  // Today's four outreach targets, as sent (not capped at the goal). Days
+  // before the targets show the counts alone.
+  const targets = today?.sends && !("outreach" in today.sends) ? today.sends : null;
+  const outreachToday = today
+    ? [
+        { label: TARGET_LABELS.emails, value: today.emailsSent, goal: targets?.emails.required, owed: false },
+        { label: TARGET_LABELS.connectionRequests, value: today.connectionRequests, goal: targets?.connectionRequests.required, owed: false },
+        { label: TARGET_LABELS.acceptFollowUps, value: today.linkedinMessages, goal: targets?.acceptFollowUps.required, owed: true },
+        { label: TARGET_LABELS.warmReachouts, value: today.warmReachouts, goal: targets?.warmReachouts.required, owed: false },
+      ]
+    : [];
 
   const requests = week?.counts.connectionRequests ?? 0;
-  const requestsGoal = week && week.goal.outreach.kind === "channels" ? week.goal.outreach.connectionRequests : null;
+  const requestsGoal = week && week.goal.outreach.kind !== "touches" ? week.goal.outreach.connectionRequests : null;
 
   return (
     <div className="space-y-3">
@@ -148,12 +151,7 @@ export function LedgerBoard({ data, onOpenDay, onEditGoals }: {
 
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_260px]">
         <section className="min-w-0 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h2 className="text-sm font-medium text-zinc-100">Every day, through Jan 3</h2>
-            <button type="button" onClick={onEditGoals} aria-label="Edit weekly goals" className="inline-flex size-8 items-center justify-center rounded-md text-zinc-500 hover:bg-white/10 hover:text-zinc-100">
-              <Pencil className="size-3.5" />
-            </button>
-          </div>
+          <h2 className="mb-2 text-sm font-medium text-zinc-100">Every day, through Jan 3</h2>
           <div className="overflow-x-auto">
             <div className="flex w-max gap-1">
               <div className="grid grid-rows-7 gap-1 pr-1">
@@ -199,22 +197,18 @@ export function LedgerBoard({ data, onOpenDay, onEditGoals }: {
 
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <section className="min-w-0 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-sm font-medium text-zinc-100">Outreach</h2>
-            {meetingRate === null ? null : (
-              <p className={cn("text-xs", meetingRate < MEETINGS_PER_MESSAGE_GOAL ? "text-rose-300" : "text-teal-300")}>
-                {Math.round(meetingRate * 100)}% of messages become meetings, goal {MEETINGS_PER_MESSAGE_GOAL * 100}%
-              </p>
-            )}
-          </div>
-          <ol className="mt-3 flex flex-wrap items-end gap-x-6 gap-y-2">
-            {funnelShown.map((candidate) => (
-              <li key={candidate.key}>
-                <p className="font-mono text-xl tabular-nums text-zinc-50">{candidate.count}</p>
-                <p className="text-xs text-zinc-500">{candidate.label}</p>
-              </li>
+          <h2 className="text-sm font-medium text-zinc-100">Outreach today</h2>
+          <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3">
+            {outreachToday.map((line) => (
+              <Stat
+                key={line.label}
+                label={line.label}
+                value={String(line.value)}
+                of={line.goal === undefined ? "" : `/ ${line.goal}${line.owed ? " owed" : ""}`}
+                pct={line.goal === undefined ? null : line.goal > 0 ? line.value / line.goal : 1}
+              />
             ))}
-          </ol>
+          </div>
         </section>
         <HoursPerWeek
           weeks={elapsedWeeks.map((candidate) => ({ label: candidate.label, hours: candidate.creditedHours }))}

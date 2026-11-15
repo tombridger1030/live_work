@@ -9,26 +9,39 @@ import { isValidDayKey } from "@/lib/time";
 /**
  * A week's outreach goal, or one day's share of it. Weeks saved before the
  * channel split carry one combined touches number; later weeks carry one
- * number per channel.
+ * number per channel. From Nov 16, 2026 every week carries the owner's fixed
+ * `targets` (cold emails, connection requests, warm reach-outs), each scored
+ * on its own.
  */
 export type OutreachGoal =
   | { kind: "touches"; touches: number }
-  | { kind: "channels"; emails: number; connectionRequests: number };
+  | { kind: "channels"; emails: number; connectionRequests: number }
+  | {
+      kind: "targets";
+      emails: number;
+      connectionRequests: number;
+      warmReachouts: number;
+    };
 
 /** What has been sent, in every unit an outreach goal can be measured in. */
 export type OutreachTally = {
   touches: number;
   emails: number;
   connectionRequests: number;
+  warmReachouts: number;
 };
 
 export function outreachTally(
-  counts: Pick<ManualCounts, "reachouts" | "emailsSent" | "connectionRequests">,
+  counts: Pick<
+    ManualCounts,
+    "reachouts" | "emailsSent" | "connectionRequests" | "warmReachouts"
+  >,
 ): OutreachTally {
   return {
     touches: newTouches(counts),
     emails: counts.emailsSent,
     connectionRequests: counts.connectionRequests,
+    warmReachouts: counts.warmReachouts,
   };
 }
 
@@ -44,6 +57,7 @@ const HOURS_ABOVE_BEST_DAY = 1;
 /** No days off, just short weekends (owner, 2026-11-05): each is half a weekday. */
 const HOURS_DAY_WEIGHTS = [1, 1, 1, 1, 1, 0.5, 0.5] as const;
 const WEEKDAYS = 5;
+const DAYS_PER_WEEK = 7;
 
 // Weight of `day` and every later day through Sunday.
 function weightLeft(day: string): number {
@@ -157,7 +171,9 @@ export function catchUpBar(
 /**
  * One day's outreach bar in the same shape as the week's goal: one catch-up
  * bar per number in it. Weekends get a bar too; it is what is left to catch
- * up, and it is never scored.
+ * up. Under the owner's `targets`, cold emails and warm reach-outs are the same
+ * share every day and a short day never rolls forward; only connection
+ * requests catch up.
  */
 export function dailyOutreachBar(
   goal: OutreachGoal,
@@ -168,6 +184,18 @@ export function dailyOutreachBar(
     return {
       kind: "touches",
       touches: catchUpBar(goal.touches, loggedEarlier.touches, day),
+    };
+  }
+  if (goal.kind === "targets") {
+    return {
+      kind: "targets",
+      emails: Math.ceil(goal.emails / DAYS_PER_WEEK),
+      connectionRequests: catchUpBar(
+        goal.connectionRequests,
+        loggedEarlier.connectionRequests,
+        day,
+      ),
+      warmReachouts: Math.ceil(goal.warmReachouts / DAYS_PER_WEEK),
     };
   }
   return {
@@ -196,44 +224,67 @@ export function outreachRequirement(
   }
   const emails = Math.max(0, bar.emails);
   const requests = Math.max(0, bar.connectionRequests);
+  const warm = bar.kind === "targets" ? Math.max(0, bar.warmReachouts) : 0;
   return {
-    required: emails + requests,
+    required: emails + requests + warm,
     done:
       Math.min(tally.emails, emails) +
-      Math.min(tally.connectionRequests, requests),
+      Math.min(tally.connectionRequests, requests) +
+      Math.min(tally.warmReachouts, warm),
   };
 }
 
-/** Share of an outreach bar cleared, 0 to 1. A bar of zero counts as met. */
+/**
+ * Share of an outreach bar cleared, 0 to 1. A bar of zero counts as met. The
+ * owner's `targets` count equally, each capped at its own number, so 300 emails
+ * never outweigh 50 requests; older goals pool every send.
+ */
 export function outreachProgress(
   tally: OutreachTally,
   bar: OutreachGoal,
 ): number {
+  if (bar.kind === "targets") {
+    const shares = [
+      [tally.emails, bar.emails],
+      [tally.connectionRequests, bar.connectionRequests],
+      [tally.warmReachouts, bar.warmReachouts],
+    ].map(([done, target]) => (target > 0 ? Math.min(1, done / target) : 1));
+    return shares.reduce((sum, share) => sum + share, 0) / shares.length;
+  }
   const { required, done } = outreachRequirement(tally, bar);
   return required > 0 ? done / required : 1;
 }
 
-/** The bar as one number: touches, or emails plus requests. */
+/** The bar as one number: touches, or every channel's number added up. */
 export function outreachBarTotal(bar: OutreachGoal): number {
-  return bar.kind === "touches"
-    ? bar.touches
-    : bar.emails + bar.connectionRequests;
+  if (bar.kind === "touches") {
+    return bar.touches;
+  }
+  return (
+    bar.emails +
+    bar.connectionRequests +
+    (bar.kind === "targets" ? bar.warmReachouts : 0)
+  );
 }
 
 /**
  * True when a week's goal counts emails: a legacy touches goal (emails were
- * touches) or a channel goal with an email number. Every week from Oct 12,
- * 2026 asks for 0 emails (see `outreachGoalOf`), and its emails are bonus
- * instead (see `weeklyProgress`), so no email is ever counted twice.
+ * touches), a channel goal with an email number, or the owner's targets. Weeks
+ * from Oct 12 to Nov 15, 2026 ask for 0 emails (see `outreachGoalOf`), and
+ * their emails are bonus instead (see `weeklyProgress`), so no email is ever
+ * counted twice.
  */
 export function countsEmails(goal: OutreachGoal): boolean {
   return goal.kind === "touches" || goal.emails > 0;
 }
 
-/** What a week's outreach goal counts, in the owner's words: "touches", "requests", or "emails + requests". */
+/** What a week's outreach goal counts, in the owner's words: "touches", "requests", "emails + requests", or "emails + requests + warm". */
 export function outreachGoalUnit(goal: OutreachGoal): string {
   if (goal.kind === "touches") {
     return "touches";
+  }
+  if (goal.kind === "targets") {
+    return "emails + requests + warm";
   }
   return countsEmails(goal) ? "emails + requests" : "requests";
 }
@@ -247,5 +298,9 @@ export function outreachDone(tally: OutreachTally, goal: OutreachGoal): number {
   if (goal.kind === "touches") {
     return tally.touches;
   }
-  return (countsEmails(goal) ? tally.emails : 0) + tally.connectionRequests;
+  return (
+    (countsEmails(goal) ? tally.emails : 0) +
+    tally.connectionRequests +
+    (goal.kind === "targets" ? tally.warmReachouts : 0)
+  );
 }

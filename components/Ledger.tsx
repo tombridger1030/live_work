@@ -14,7 +14,6 @@ import { X } from "lucide-react";
 import { LedgerDayReport } from "@/components/LedgerDayReport";
 import { LedgerBoard } from "@/components/LedgerBoard";
 import { MirrorNotice, type MirrorView } from "@/components/MirrorNotice";
-import { WeeklyGoalsEditor } from "@/components/WeeklyGoalsEditor";
 import type { SaveState } from "@/components/LedgerDayReport";
 import { Num } from "@/components/Num";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -58,7 +57,6 @@ export function Ledger({ data, mirror }: LedgerProps) {
   const reduceMotion = hydrated && prefersReducedMotion;
   const [selectedDay, setSelectedDay] = useState(data.today);
   const [trayOpen, setTrayOpen] = useState(false);
-  const [goalsOpen, setGoalsOpen] = useState(false);
   // Unsaved counts per day. Drafts re-score through the same reassembly the
   // server uses, so the board, bars, and pipeline move the moment a count does.
   const [drafts, setDrafts] = useState<CountDrafts>({});
@@ -139,26 +137,11 @@ export function Ledger({ data, mirror }: LedgerProps) {
     [view.days],
   );
 
-  const goalWeeks = useMemo(
-    () =>
-      viewWeeks
-        .filter((week) => week.days.some((day) => day.inRange))
-        .map((week) => ({
-          weekStart: week.weekStart,
-          label: week.label,
-          goal: week.goal,
-        })),
-    [viewWeeks],
-  );
   const selectedDayData = viewDayMap.get(selectedDay) ?? null;
   const selectedWeek =
     viewWeeks.find((week) =>
       week.days.some((day) => day.day === selectedDay),
     ) ?? null;
-  const summaryWeek =
-    viewWeeks.find((week) => week.days.some((day) => day.day === data.today)) ??
-    viewWeeks[viewWeeks.length - 1] ??
-    null;
 
   function beginDaySelection(day: string) {
     if (selectedDay === day && trayOpen) {
@@ -212,18 +195,6 @@ export function Ledger({ data, mirror }: LedgerProps) {
       );
     }
     setSessionRequired(false);
-  }
-
-  function persistWeeklyGoal(
-    weekStart: string,
-    connectionRequests: number,
-    hours: number,
-  ) {
-    return postLedger({
-      weekStart,
-      weeklyConnectionRequests: connectionRequests,
-      weeklyHours: hours,
-    });
   }
 
   function setFieldStates(
@@ -393,22 +364,7 @@ export function Ledger({ data, mirror }: LedgerProps) {
             liveUrl={mirror.liveUrl}
           />
         ) : null}
-        <LedgerBoard
-          data={view}
-          onOpenDay={beginDaySelection}
-          onEditGoals={() => setGoalsOpen((open) => !open)}
-        />
-        {summaryWeek && goalsOpen ? (
-          <div id="weekly-goals-editor">
-            <WeeklyGoalsEditor
-              weeks={goalWeeks}
-              initialWeekStart={summaryWeek.weekStart}
-              sessionRequired={sessionRequired}
-              onSave={persistWeeklyGoal}
-              onAuthenticate={authenticateOwner}
-            />
-          </div>
-        ) : null}
+        <LedgerBoard data={view} onOpenDay={beginDaySelection} />
       </div>
 
       <Sheet

@@ -8,11 +8,7 @@ import { LedgerOwnerAccess } from "@/components/LedgerOwnerAccess";
 import { HoursPaceReadout } from "@/components/HoursPaceReadout";
 import type { HoursPaceContext } from "@/lib/hours-pace";
 import { appSpring, motionTransition } from "@/components/MotionPrimitives";
-import {
-  MAX_DAILY_COUNT,
-  UNSPLIT_COUNT_FIELDS,
-  type ManualCountField,
-} from "@/lib/ledger-fields";
+import { MAX_DAILY_COUNT, type ManualCountField } from "@/lib/ledger-fields";
 import {
   AWAY_HOURS_CREDIT,
   EMAIL_BONUS_MAX_POINTS,
@@ -23,6 +19,7 @@ import {
 import {
   progressState,
   statusTone,
+  TARGET_LABELS,
   TOUCH_LABELS,
   type ProgressState,
 } from "@/lib/ledger-ui";
@@ -54,12 +51,26 @@ const QUICK_ADJUSTMENTS = [5, 10, 25] as const;
 const AWAY_STEP_HOURS = 0.5;
 const AWAY_MAX_HOURS = Math.floor(MAX_DAILY_COUNT / 60);
 
-const UNSPLIT_LABELS: Record<(typeof UNSPLIT_COUNT_FIELDS)[number], string> = {
+// Counts outside the owner's four targets (2026-11-14). The day report no
+// longer asks for them, but a day that has one still shows and edits it.
+const OTHER_COUNT_LABELS = {
+  emailFollowUps: "Email follow-ups",
+  emailReplies: "Email replies received",
+  emailRepliesAnswered: "Email replies answered",
+  emailMeetings: "Email meetings booked",
+  linkedinFollowUps: `LinkedIn ${TOUCH_LABELS.secondTouches}`,
+  linkedinReplies: "LinkedIn replies received",
+  linkedinRepliesAnswered: "LinkedIn replies answered",
+  linkedinMeetings: "LinkedIn meetings booked",
   reachouts: "Touches",
   replies: "Replies",
   meetings: "Meetings",
   followUpsSent: "Follow-ups",
-};
+} as const satisfies Partial<Record<ManualCountField, string>>;
+
+const OTHER_COUNT_FIELDS = Object.keys(
+  OTHER_COUNT_LABELS,
+) as (keyof typeof OTHER_COUNT_LABELS)[];
 
 function Bar({
   value,
@@ -184,7 +195,7 @@ function CountRow({
               >
                 <Minus className="size-4" />
               </NumberField.DecrementButton>
-              <NumberField.Input className="h-9 w-11 bg-transparent text-center text-base font-semibold tabular-nums text-zinc-50 outline-none" />
+              <NumberField.Input className="h-9 w-14 bg-transparent text-center text-base font-semibold tabular-nums text-zinc-50 outline-none" />
               <NumberField.IncrementButton
                 aria-label={`Increase ${label.toLowerCase()}`}
                 className="inline-flex size-9 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-100 active:scale-[0.96]"
@@ -265,12 +276,15 @@ function goalDetail(
 // What a day's bars ask for, in words, one part per number: "58 requests",
 // "5 emails", "13.6 h". Zero parts drop out.
 function barParts(bars: DailyTargets): string[] {
-  const outreach =
+  const outreach: [number, string][] =
     bars.outreach.kind === "touches"
-      ? [[bars.outreach.touches, "touches"] as const]
+      ? [[bars.outreach.touches, "touches"]]
       : [
-          [bars.outreach.connectionRequests, "requests"] as const,
-          [bars.outreach.emails, "emails"] as const,
+          [bars.outreach.connectionRequests, "requests"],
+          [bars.outreach.emails, "emails"],
+          ...(bars.outreach.kind === "targets"
+            ? [[bars.outreach.warmReachouts, "warm reach-outs"] as [number, string]]
+            : []),
         ];
   return [
     ...outreach.flatMap(([count, unit]) => (count > 0 ? [`${count} ${unit}`] : [])),
@@ -301,49 +315,16 @@ function weekendPlanNote(plan: WeekendPlanDay[]): string | null {
     .join(" · ")}.`;
 }
 
-function dueDetail(
+// Follow-ups owed to accepts from before this day (`dueToday`), so each
+// accept gets the rest of its own day plus the next.
+function followUpDetail(
   value: number,
   due: number | undefined,
-  source: string,
 ): { detail?: string; detailState?: ProgressState } {
   if (due === undefined) return {};
-  if (due === 0) return { detail: "Nothing due" };
+  if (due === 0) return { detail: "Every accept followed up" };
   return {
-    detail: `${Math.min(value, due)} of ${due} due · ${source}`,
-    detailState: progressState(value, due),
-  };
-}
-
-// Sends owed that count toward the day's goals. Each row names what it counts
-// as, so the inputs below match the touches named in the score above.
-const OWED_COPY = {
-  message: {
-    pending: "to message",
-    clear: "No first messages due",
-    counts: TOUCH_LABELS.firstTouches,
-  },
-  followUp: {
-    pending: "to follow up",
-    clear: "Nothing due",
-    counts: TOUCH_LABELS.secondTouches,
-  },
-  answer: {
-    pending: "to answer",
-    clear: "Everyone answered",
-    counts: "counts toward goals",
-  },
-} as const;
-
-function owedDetail(
-  value: number,
-  due: number | undefined,
-  kind: keyof typeof OWED_COPY,
-): { detail?: string; detailState?: ProgressState } {
-  if (due === undefined) return {};
-  const copy = OWED_COPY[kind];
-  if (due === 0) return { detail: copy.clear };
-  return {
-    detail: `${Math.min(value, due)} of ${due} ${copy.pending} · ${copy.counts}`,
+    detail: `${Math.min(value, due)} of ${due} owed · accepts from earlier days`,
     detailState: progressState(value, due),
   };
 }
@@ -361,9 +342,9 @@ function hoursSource(day: LedgerDay): string {
 }
 
 /**
- * One day's log, grouped by channel: LinkedIn (where the goals are) first,
- * then Email (bonus), each with its inputs first and outcomes after. Bars and due counts
- * come from the day's own catch-up targets; nothing here computes a goal.
+ * One day's log: the owner's four outreach targets (plus the accepts that set
+ * what follow-ups are owed), then any other count the day has. Bars and due
+ * counts come from the day's own targets; nothing here computes a goal.
  */
 export function LedgerDayReport({
   sessionRequired,
@@ -383,13 +364,14 @@ export function LedgerDayReport({
   const bar = bars?.outreach ?? null;
   const hoursTarget = bars?.hours ?? null;
   const expectedHours = day.hoursPace?.expectedHours ?? null;
-  const channelBars = bar?.kind === "channels" ? bar : null;
+  const outreachBars = bar?.kind === "touches" ? null : bar;
+  const targetBars = bar?.kind === "targets" ? bar : null;
   const touchesBar = bar?.kind === "touches" ? bar : null;
   const planNote = day.weekendPlan ? weekendPlanNote(day.weekendPlan) : null;
   // A weekend already past its hours goal has nothing to show a bar against.
   const hoursCaughtUp = catchingUp && hoursTarget !== null && hoursTarget <= 0;
   const touchesToday = outreachTally(day).touches;
-  const unsplitFields = UNSPLIT_COUNT_FIELDS.filter((field) => day[field] > 0);
+  const otherFields = OTHER_COUNT_FIELDS.filter((field) => day[field] > 0);
   const hoursState =
     hoursTarget === null
       ? null
@@ -449,18 +431,35 @@ export function LedgerDayReport({
         </section>
       ) : null}
 
-      <Card title="LinkedIn">
+      <Card title="Outreach">
+        <CountRow
+          field="emailsSent"
+          label={TARGET_LABELS.emails}
+          value={day.emailsSent}
+          {...(emailBonus !== null
+            ? {
+                detail: `Bonus · +${emailBonus} of ${EMAIL_BONUS_MAX_POINTS} on the week`,
+              }
+            : outreachBars
+              ? {
+                  quickAdd: true,
+                  goal: outreachBars.emails,
+                  ...goalDetail(day.emailsSent, outreachBars.emails, catchingUp),
+                }
+              : { quickAdd: true })}
+          {...rowProps}
+        />
         <CountRow
           field="connectionRequests"
-          label="Connection requests"
+          label={TARGET_LABELS.connectionRequests}
           value={day.connectionRequests}
           quickAdd
-          {...(channelBars
+          {...(outreachBars
             ? {
-                goal: channelBars.connectionRequests,
+                goal: outreachBars.connectionRequests,
                 ...goalDetail(
                   day.connectionRequests,
-                  channelBars.connectionRequests,
+                  outreachBars.connectionRequests,
                   catchingUp,
                 ),
               }
@@ -469,119 +468,44 @@ export function LedgerDayReport({
         />
         <CountRow
           field="connections"
-          label="Accepted"
+          label="LinkedIn accepts"
           value={day.connections}
-          detail="First messages due the next day"
+          detail="Follow up within 24 hours"
           {...rowProps}
         />
         <CountRow
           field="linkedinMessages"
-          label="First messages"
+          label={TARGET_LABELS.acceptFollowUps}
           value={day.linkedinMessages}
-          {...owedDetail(
-            day.linkedinMessages,
-            day.due?.linkedinMessages,
-            "message",
-          )}
+          {...followUpDetail(day.linkedinMessages, day.due?.linkedinMessages)}
           {...rowProps}
         />
         <CountRow
-          field="linkedinFollowUps"
-          label="Follow-ups"
-          value={day.linkedinFollowUps}
-          {...owedDetail(
-            day.linkedinFollowUps,
-            day.due?.linkedinFollowUps,
-            "followUp",
-          )}
-          {...rowProps}
-        />
-        <CountRow
-          field="linkedinReplies"
-          label="Replies received"
-          value={day.linkedinReplies}
-          {...rowProps}
-        />
-        <CountRow
-          field="linkedinRepliesAnswered"
-          label="Replies answered"
-          value={day.linkedinRepliesAnswered}
-          {...owedDetail(
-            day.linkedinRepliesAnswered,
-            day.due?.linkedinRepliesAnswered,
-            "answer",
-          )}
-          {...rowProps}
-        />
-        <CountRow
-          field="linkedinMeetings"
-          label="Meetings booked"
-          value={day.linkedinMeetings}
-          {...rowProps}
-        />
-      </Card>
-
-      <Card title="Email">
-        <CountRow
-          field="emailsSent"
-          label="Sent"
-          value={day.emailsSent}
-          {...(emailBonus !== null
+          field="warmReachouts"
+          label={TARGET_LABELS.warmReachouts}
+          value={day.warmReachouts}
+          quickAdd
+          {...(targetBars
             ? {
-                detail: `Bonus · +${emailBonus} of ${EMAIL_BONUS_MAX_POINTS} on the week`,
+                goal: targetBars.warmReachouts,
+                ...goalDetail(
+                  day.warmReachouts,
+                  targetBars.warmReachouts,
+                  catchingUp,
+                ),
               }
-            : channelBars
-              ? {
-                  quickAdd: true,
-                  goal: channelBars.emails,
-                  ...goalDetail(day.emailsSent, channelBars.emails, catchingUp),
-                }
-              : { quickAdd: true })}
-          {...rowProps}
-        />
-        <CountRow
-          field="emailFollowUps"
-          label="Follow-ups"
-          value={day.emailFollowUps}
-          {...dueDetail(
-            day.emailFollowUps,
-            day.due?.emailFollowUps,
-            "emails 3+ weekdays old",
-          )}
-          {...rowProps}
-        />
-        <CountRow
-          field="emailReplies"
-          label="Replies received"
-          value={day.emailReplies}
-          {...rowProps}
-        />
-        <CountRow
-          field="emailRepliesAnswered"
-          label="Replies answered"
-          value={day.emailRepliesAnswered}
-          {...owedDetail(
-            day.emailRepliesAnswered,
-            day.due?.emailRepliesAnswered,
-            "answer",
-          )}
-          {...rowProps}
-        />
-        <CountRow
-          field="emailMeetings"
-          label="Meetings booked"
-          value={day.emailMeetings}
+            : {})}
           {...rowProps}
         />
       </Card>
 
-      {unsplitFields.length > 0 ? (
-        <Card title="Logged without a channel" aside="Kept as history">
-          {unsplitFields.map((field) => (
+      {otherFields.length > 0 ? (
+        <Card title="Other counts" aside="Kept as history">
+          {otherFields.map((field) => (
             <CountRow
               key={field}
               field={field}
-              label={UNSPLIT_LABELS[field]}
+              label={OTHER_COUNT_LABELS[field]}
               value={day[field]}
               {...rowProps}
             />

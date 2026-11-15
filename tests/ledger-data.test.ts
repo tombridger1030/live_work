@@ -21,6 +21,7 @@ const touches = (count: number): OutreachTally => ({
   touches: count,
   emails: 0,
   connectionRequests: 0,
+  warmReachouts: 0,
 });
 
 // A weekday bar of 50 touches and 10 hours.

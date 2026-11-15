@@ -34,6 +34,9 @@ export const LINKEDIN_COUNT_FIELDS = [
   "linkedinMeetings",
 ] as const;
 
+// Reach-outs to people who already know the owner. No channel of their own.
+export const WARM_COUNT_FIELDS = ["warmReachouts"] as const;
+
 // Work the camera cannot see, in whole minutes so it fits the count contract
 // (1000 minutes is about 16.7 hours). Credited at a discount: see
 // `creditedHours` in lib/ledger.ts.
@@ -43,6 +46,7 @@ export const MANUAL_COUNT_FIELDS = [
   ...UNSPLIT_COUNT_FIELDS,
   ...EMAIL_COUNT_FIELDS,
   ...LINKEDIN_COUNT_FIELDS,
+  ...WARM_COUNT_FIELDS,
   ...TIME_COUNT_FIELDS,
 ] as const;
 
@@ -53,6 +57,7 @@ export type ManualCounts = Record<ManualCountField, number>;
 export const SPLIT_COUNT_FIELDS: readonly ManualCountField[] = [
   ...EMAIL_COUNT_FIELDS,
   ...LINKEDIN_COUNT_FIELDS,
+  ...WARM_COUNT_FIELDS,
 ].filter((field) => field !== "connections");
 
 export const MAX_DAILY_COUNT = 1000;
@@ -95,7 +100,15 @@ export function readManualCounts(
 
 /** New-prospect touches: what the weekly outreach goal counts. Follow-ups never do. */
 export function newTouches(
-  counts: Pick<ManualCounts, "reachouts" | "emailsSent" | "connectionRequests">,
+  counts: Pick<
+    ManualCounts,
+    "reachouts" | "emailsSent" | "connectionRequests" | "warmReachouts"
+  >,
 ): number {
-  return counts.reachouts + counts.emailsSent + counts.connectionRequests;
+  return (
+    counts.reachouts +
+    counts.emailsSent +
+    counts.connectionRequests +
+    counts.warmReachouts
+  );
 }

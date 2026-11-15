@@ -7,6 +7,7 @@ import {
   EMAIL_BONUS_MAX_POINTS,
   reassembleLedger,
   weeklyProgress,
+  type ChannelSends,
   type DailyTargets,
 } from "@/lib/ledger";
 import { readManualCounts, type ManualCounts } from "@/lib/ledger-fields";
@@ -82,7 +83,7 @@ test("11 new accepts do not lower today's score and become due on the next mirro
   );
   const today = ledger.days[3];
   expect(today.connections).toBe(11);
-  expect(today.sends?.firstTouches).toEqual({ required: 4, done: 4 });
+  expect((today.sends as ChannelSends | null)?.firstTouches).toEqual({ required: 4, done: 4 });
   expect(today.scoreParts).toEqual({ goals: 70, hours: 0 });
   expect(ledger.dailyChart.find((day) => day.day === today.day)?.scoreParts).toEqual({ goals: 70, hours: 0 });
   const withoutNewAccepts = reassembleLedger(ledger, { [today.day]: { connections: 0 } });
@@ -91,7 +92,7 @@ test("11 new accepts do not lower today's score and become due on the next mirro
   expect(ledger.weeks[0].weeklyValue).toBe(withoutNewAccepts.weeks[0].weeklyValue);
   expect(reassembleLedger(ledger)).toEqual(ledger);
   const tomorrow = mirrorLedgerForToday(ledger, "2026-10-16");
-  expect(tomorrow.days[4].sends?.firstTouches).toEqual({ required: 11, done: 0 });
+  expect((tomorrow.days[4].sends as ChannelSends | null)?.firstTouches).toEqual({ required: 11, done: 0 });
   expect(tomorrow.days[3].scoreParts).toEqual(today.scoreParts);
 });
 
@@ -117,7 +118,7 @@ test("Oct 12 and 13 score 42 and 61 with the acceptance grace day", () => {
   expect(tuesday.dailyValue).toBe(61);
   const followedUp = ownersLedger({ "2026-10-13": { linkedinFollowUps: 2 } })
     .days[8];
-  expect(followedUp.sends?.secondTouches).toEqual({ required: 2, done: 2 });
+  expect((followedUp.sends as ChannelSends | null)?.secondTouches).toEqual({ required: 2, done: 2 });
   expect(followedUp.scoreParts).toEqual({ goals: 54, hours: 8 }); // 74 of 96
   // The chart reads the same split it draws as stacked bars.
   const chartTuesday = ledger.dailyChart.find(
@@ -157,7 +158,7 @@ test("the Oct 12-18 goal as saved live (50 emails, 250 requests) asks Tuesday fo
     savedLive,
   );
   const tuesday = ledger.days[8];
-  expect(tuesday.sends?.outreach).toEqual({ required: 50, done: 50 }); // 250 / 5, not 50 + 13 emails
+  expect((tuesday.sends as ChannelSends | null)?.outreach).toEqual({ required: 50, done: 50 }); // 250 / 5, not 50 + 13 emails
   expect(tuesday.dailyValue).toBe(ownersLedger().days[8].dailyValue);
   expect(outreachGoalUnit(ledger.weeks[1].goal.outreach)).toBe("requests");
   expect(ledger.weeks[0].goal.outreach).toEqual({
@@ -249,7 +250,7 @@ test("emails are bonus on a week whose goal asks for none: +1 each, at most +10"
     ownersLedger({ "2026-10-06": { emailsSent: 5 } }).weeks[0].emailBonus,
   ).toBe(0);
   expect(
-    weeklyProgress({ touches: 12, emails: 12, connectionRequests: 0 }, 0, {
+    weeklyProgress({ touches: 12, emails: 12, connectionRequests: 0, warmReachouts: 0 }, 0, {
       outreach: { kind: "touches", touches: 100 },
       hours: 55,
     }).emailBonus,
@@ -269,7 +270,7 @@ test("chart rows carry the goals of their own week", () => {
   const ledger = ownersLedger();
   const monday = ledger.dailyChart.find((point) => point.day === "2026-10-12");
   expect(monday?.hoursTarget).toBe(8.5); // 55 h over Oct 12-18, Sunday counting half
-  expect(monday?.sends.firstTouches).toEqual({ required: 33, done: 0 });
+  expect((monday?.sends as ChannelSends | undefined)?.firstTouches).toEqual({ required: 33, done: 0 });
   expect(monday?.outreachBar).toEqual({
     kind: "channels",
     emails: 0,

@@ -123,7 +123,7 @@ test("a channel goal paces each channel on its own, weekends included", () => {
   expect(
     dailyOutreachBar(
       goal,
-      { touches: 0, emails: 40, connectionRequests: 0 },
+      { touches: 0, emails: 40, connectionRequests: 0, warmReachouts: 0 },
       "2026-10-08",
     ),
   ).toEqual({
@@ -134,14 +134,14 @@ test("a channel goal paces each channel on its own, weekends included", () => {
   expect(
     dailyOutreachBar(
       goal,
-      { touches: 0, emails: 85, connectionRequests: 50 },
+      { touches: 0, emails: 85, connectionRequests: 50, warmReachouts: 0 },
       "2026-10-10",
     ),
   ).toEqual({ kind: "channels", emails: 10, connectionRequests: 0 });
   expect(
     dailyOutreachBar(
       { kind: "touches", touches: 150 },
-      { touches: 42, emails: 0, connectionRequests: 0 },
+      { touches: 42, emails: 0, connectionRequests: 0, warmReachouts: 0 },
       "2026-10-08",
     ),
   ).toEqual({ kind: "touches", touches: 31 }); // 108 / 3.5 = 30.9
@@ -150,27 +150,27 @@ test("a channel goal paces each channel on its own, weekends included", () => {
 test("progress caps each channel so one cannot cover for the other", () => {
   const bar = { kind: "channels", emails: 20, connectionRequests: 10 } as const;
   expect(
-    outreachProgress({ touches: 30, emails: 30, connectionRequests: 0 }, bar),
+    outreachProgress({ touches: 30, emails: 30, connectionRequests: 0, warmReachouts: 0 }, bar),
   ).toBeCloseTo(20 / 30, 10);
   expect(
-    outreachProgress({ touches: 30, emails: 20, connectionRequests: 10 }, bar),
+    outreachProgress({ touches: 30, emails: 20, connectionRequests: 10, warmReachouts: 0 }, bar),
   ).toBe(1);
   expect(
     outreachProgress(
-      { touches: 12, emails: 0, connectionRequests: 0 },
+      { touches: 12, emails: 0, connectionRequests: 0, warmReachouts: 0 },
       { kind: "touches", touches: 54 },
     ),
   ).toBeCloseTo(12 / 54, 10);
   // A bar of zero means you are ahead of pace: met.
   expect(
     outreachProgress(
-      { touches: 0, emails: 0, connectionRequests: 0 },
+      { touches: 0, emails: 0, connectionRequests: 0, warmReachouts: 0 },
       { kind: "touches", touches: 0 },
     ),
   ).toBe(1);
   expect(
     outreachProgress(
-      { touches: 0, emails: 0, connectionRequests: 0 },
+      { touches: 0, emails: 0, connectionRequests: 0, warmReachouts: 0 },
       { kind: "channels", emails: 0, connectionRequests: 0 },
     ),
   ).toBe(1);

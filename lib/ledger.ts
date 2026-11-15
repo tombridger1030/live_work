@@ -47,6 +47,23 @@ export const WEEKLY_REACHOUT_TARGET = 250;
 export const WEEKLY_HOURS_TARGET = 70;
 const WEEKLY_HOURS_TARGET_FROM_WEEK = "2026-11-02";
 
+// The owner's outreach targets (2026-11-14): "cold emails (goal is 300/day),
+// linkedin requests = 50 x 5 (250/week), linkedin follow ups = every single
+// one within 24hrs of accepting, warm reach outs = 25/day". They apply from this
+// week on whatever goal is saved; earlier weeks keep the goals they had. The
+// follow-ups have no number of their own: each accept is owed one the next day
+// (`dueToday` in lib/outreach-funnel.ts).
+const OUTREACH_TARGETS_FROM_WEEK = "2026-11-16";
+const DAILY_COLD_EMAILS = 300;
+const WEEKLY_CONNECTION_REQUESTS = 250;
+const DAILY_WARM_REACHOUTS = 25;
+const OUTREACH_TARGETS: OutreachGoal = {
+  kind: "targets",
+  emails: DAILY_COLD_EMAILS * 7,
+  connectionRequests: WEEKLY_CONNECTION_REQUESTS,
+  warmReachouts: DAILY_WARM_REACHOUTS * 7,
+};
+
 export type WeeklyTargets = {
   outreach: OutreachGoal;
   hours: number;
@@ -244,9 +261,9 @@ export function scoreTotal(parts: ScoreParts): number {
 export type SendProgress = { required: number; done: number };
 
 /**
- * The sends a weekday's goals share is earned from, in the owner's terms
- * (decision 2026-10-14). Each kind is capped at its own number, so extra sends
- * of one kind never cover another:
+ * The sends a day's goals share was earned from before Nov 16, 2026, in the
+ * owner's terms (decision 2026-10-14). Each kind is capped at its own number,
+ * so extra sends of one kind never cover another:
  * - outreach: new prospects against the day's outreach bar. Connection
  *   requests, plus emails only in a week whose goal still asks for them, or
  *   combined touches before the channel split. `outreachGoalUnit` names it.
@@ -256,19 +273,38 @@ export type SendProgress = { required: number; done: number };
  * - replies: answers owed to prospects who replied, email and LinkedIn.
  * Email follow-ups are a to-do, never a goal.
  */
-export type DaySends = {
+export type ChannelSends = {
   outreach: SendProgress;
   firstTouches: SendProgress;
   secondTouches: SendProgress;
   replies: SendProgress;
 };
 
+/**
+ * The owner's four outreach targets, from Nov 16, 2026. Each is scored on its
+ * own and they count equally, so 300 emails never outweigh 50 requests:
+ * - emails: cold emails against the day's bar (300).
+ * - connectionRequests: LinkedIn requests against the day's catch-up bar (50
+ *   a weekday while on pace).
+ * - acceptFollowUps: a LinkedIn message to every accept, owed the day after it.
+ * - warmReachouts: against the day's bar (25).
+ */
+export type TargetSends = {
+  emails: SendProgress;
+  connectionRequests: SendProgress;
+  acceptFollowUps: SendProgress;
+  warmReachouts: SendProgress;
+};
+
+/** A day's sends: the owner's four targets from Nov 16, 2026, channel sends before. */
+export type DaySends = ChannelSends | TargetSends;
+
 function owed(sent: number, due: number): SendProgress {
   return { required: due, done: Math.min(sent, due) };
 }
 
 /**
- * What a weekday requires against its own outreach bar and what it owes
+ * What a day requires against its own outreach bar and what it owes
  * (`due`; null before the split, when nothing is owed), and how much of each
  * is done.
  */
@@ -277,6 +313,21 @@ export function daySends(
   outreachBar: OutreachGoal,
   due: DueToday | null,
 ): DaySends {
+  const acceptFollowUps = owed(
+    counts.linkedinMessages,
+    due?.linkedinMessages ?? 0,
+  );
+  if (outreachBar.kind === "targets") {
+    return {
+      emails: owed(counts.emailsSent, outreachBar.emails),
+      connectionRequests: owed(
+        counts.connectionRequests,
+        outreachBar.connectionRequests,
+      ),
+      acceptFollowUps,
+      warmReachouts: owed(counts.warmReachouts, outreachBar.warmReachouts),
+    };
+  }
   const emailAnswers = owed(
     counts.emailRepliesAnswered,
     due?.emailRepliesAnswered ?? 0,
@@ -287,7 +338,7 @@ export function daySends(
   );
   return {
     outreach: outreachRequirement(outreachTally(counts), outreachBar),
-    firstTouches: owed(counts.linkedinMessages, due?.linkedinMessages ?? 0),
+    firstTouches: acceptFollowUps,
     secondTouches: owed(counts.linkedinFollowUps, due?.linkedinFollowUps ?? 0),
     replies: {
       required: emailAnswers.required + linkedinAnswers.required,
@@ -297,11 +348,27 @@ export function daySends(
 }
 
 /**
+ * New prospects a day asks for and has sent, pooled across channels: what the
+ * Telegram pace ladder counts. Follow-ups and answers are not new prospects.
+ */
+export function newOutreachSends(sends: DaySends): SendProgress {
+  if ("outreach" in sends) {
+    return sends.outreach;
+  }
+  const fresh = [sends.emails, sends.connectionRequests, sends.warmReachouts];
+  return {
+    required: fresh.reduce((sum, send) => sum + send.required, 0),
+    done: fresh.reduce((sum, send) => sum + send.done, 0),
+  };
+}
+
+/**
  * Scores a weekday 0-100 against that day's own bars.
  *
- * Goals (70 points): the share of every send in `daySends` that is done
- * (outreach, 1st touches, 2nd touches, and replies owed, each capped at its
- * own number).
+ * Goals (70 points): from Nov 16, 2026 the mean of the four targets' shares,
+ * each capped at its own number. Before then, the share of every send in
+ * `daySends` that is done (outreach, 1st touches, 2nd touches, and replies
+ * owed, each capped at its own number, pooled).
  * Nothing required (ahead of pace, nothing owed) counts as done.
  * Hours (30 points): `hours` (credited hours) against the day's hours bar,
  * capped.
@@ -334,10 +401,16 @@ function scoreSends(
   // 2 PRs and 67 PRs score the same.
   code?: { day: string; merges: number },
 ): ScoreParts {
-  const kinds = Object.values(sends);
-  const required = kinds.reduce((sum, send) => sum + send.required, 0);
-  const done = kinds.reduce((sum, send) => sum + send.done, 0);
-  const goalsPct = required > 0 ? done / required : 1;
+  const share = ({ required, done }: SendProgress) =>
+    required > 0 ? done / required : 1;
+  const kinds: SendProgress[] = Object.values(sends);
+  const goalsPct =
+    "outreach" in sends
+      ? share({
+          required: kinds.reduce((sum, send) => sum + send.required, 0),
+          done: kinds.reduce((sum, send) => sum + send.done, 0),
+        })
+      : kinds.reduce((sum, send) => sum + share(send), 0) / kinds.length;
   const weights = code ? scoreWeights(code.day) : { goals: GOALS_POINTS, code: 0, hours: HOURS_POINTS };
   return {
     goals: Math.round(weights.goals * goalsPct),
@@ -380,6 +453,9 @@ export function resolveWeeklyGoal(
       };
       latestWeekStart = goal.weekStart;
     }
+  }
+  if (weekStart >= OUTREACH_TARGETS_FROM_WEEK) {
+    return { outreach: OUTREACH_TARGETS, hours: WEEKLY_HOURS_TARGET };
   }
   // The owner decided 70 hours. It applies from this week on with no re-saving,
   // whatever an older saved goal or a published copy still says about hours.
@@ -483,6 +559,7 @@ function addTally(left: OutreachTally, right: OutreachTally): OutreachTally {
     touches: left.touches + right.touches,
     emails: left.emails + right.emails,
     connectionRequests: left.connectionRequests + right.connectionRequests,
+    warmReachouts: left.warmReachouts + right.warmReachouts,
   };
 }
 
@@ -490,6 +567,7 @@ const ZERO_TALLY: OutreachTally = {
   touches: 0,
   emails: 0,
   connectionRequests: 0,
+  warmReachouts: 0,
 };
 
 /**
@@ -532,13 +610,19 @@ function atLeastBar(tally: OutreachTally, bar: OutreachGoal): OutreachTally {
     tally.connectionRequests,
     bar.connectionRequests,
   );
+  const warmReachouts =
+    bar.kind === "targets"
+      ? Math.max(tally.warmReachouts, bar.warmReachouts)
+      : tally.warmReachouts;
   return {
     touches:
       tally.touches +
       (emails - tally.emails) +
-      (connectionRequests - tally.connectionRequests),
+      (connectionRequests - tally.connectionRequests) +
+      (warmReachouts - tally.warmReachouts),
     emails,
     connectionRequests,
+    warmReachouts,
   };
 }
 
