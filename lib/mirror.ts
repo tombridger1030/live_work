@@ -1,5 +1,7 @@
 import { archiveFrame, archiveIncludes, archiveIO, archivePath, listArchivedDays } from "@/lib/mirror-archive";
-import { localDayKey } from "@/lib/time";
+import { localDayKey, shiftDay } from "@/lib/time";
+import { CLOCK_IN_SINCE, LATE_WINDOW_DAYS, firstArrivals } from "@/lib/clock-in";
+import { dayRange } from "@/lib/ledger";
 import { applyCodeDaysToLedger } from "@/lib/code-persistence";
 import { publicStatusFor } from "@/lib/status";
 import { mirrorLedgerForToday } from "@/lib/mirror-ledger";
@@ -9,6 +11,7 @@ import { snapshotThumbnailBytes } from "@/lib/store";
 import {
   applyDashboardOverrides,
   readDashboardOverrides,
+  type DashboardOverrides,
 } from "@/lib/dashboard-overrides";
 import { applyLedgerOverrides, readLedgerOverrides } from "@/lib/ledger-overrides";
 import {
@@ -308,20 +311,74 @@ export async function readLatestMirror(now = new Date(), io = archiveIO): Promis
   try {
     const response = await io.read(MIRROR_PATHNAME);
     if (!response) return null;
-    return await applyMirrorReadState(await response.json() as MirrorSnapshot, now);
+    return await applyMirrorReadState(await response.json() as MirrorSnapshot, now, io);
   } catch (error) {
     console.error("[work-live] Could not read latest mirror", error);
     return null;
   }
 }
 
-async function applyMirrorReadState(snapshot: MirrorSnapshot, now: Date): Promise<MirrorSnapshot> {
+type ClockInFrame = { id: string; capturedAt: string; present: boolean };
+
+// A finished day's published frames do not change, so a warm instance keeps
+// them; a finished day with nothing published is asked for again soon.
+const finishedDayFrames = new Map<string, { frames: ClockInFrame[] | null; until: number }>();
+
+async function publishedDayFrames(day: string, today: string, io: typeof archiveIO): Promise<ClockInFrame[] | null> {
+  const cached = finishedDayFrames.get(day);
+  if (day < today && cached && cached.until > Date.now()) return cached.frames;
+  const result = await io.read(archivePath(day));
+  const snapshot = result ? (JSON.parse(await result.text()) as MirrorSnapshot) : null;
+  const frames = snapshot?.data.viewDay === day
+    ? Object.values(snapshot.data.hourlyFrames).flat().map(({ id, capturedAt, present }) => ({ id, capturedAt, present }))
+    : null;
+  if (day < today) finishedDayFrames.set(day, { frames, until: Date.now() + (frames ? 6 * 3_600_000 : 600_000) });
+  return frames;
+}
+
+/**
+ * Clock-ins for the deployed Ledger, read from the frames the Mac publishes for
+ * each day, because a Mac on an older version publishes a Ledger without them.
+ * Covers the rolling window the archive keeps, with owner presence corrections
+ * applied as on the tally. A finished day with no published frames is a no-show;
+ * today without them is still waiting.
+ */
+async function mirrorClockInArrivals(
+  snapshot: MirrorSnapshot,
+  today: string,
+  overrides: DashboardOverrides,
+  io: typeof archiveIO,
+): Promise<Map<string, string | null>> {
+  const windowStart = shiftDay(today, -(LATE_WINDOW_DAYS - 1));
+  const from = CLOCK_IN_SINCE > windowStart ? CLOCK_IN_SINCE : windowStart;
+  if (from > today) return new Map();
+  const days = dayRange(from, today);
+  const framesByDay = await Promise.all(days.map((day) =>
+    day === snapshot.data.viewDay
+      ? Object.values(snapshot.data.hourlyFrames).flat()
+      : publishedDayFrames(day, today, io)));
+  const found = firstArrivals(framesByDay.flatMap((frames) => frames ?? []).map((frame) => ({
+    capturedAt: frame.capturedAt,
+    present: overrides.snapshots[frame.id]?.present ?? frame.present,
+  })));
+  return new Map(days.map((day) => [day, found.get(day) ?? null]));
+}
+
+async function applyMirrorReadState(
+  snapshot: MirrorSnapshot,
+  now: Date,
+  io?: typeof archiveIO,
+): Promise<MirrorSnapshot> {
   const today = localDayKey(now);
-  if (snapshot.ledger) snapshot.ledger = applyLedgerOverrides(
-    mirrorLedgerForToday(snapshot.ledger, today), await readLedgerOverrides(),
-  );
+  const dashboardOverrides = await readDashboardOverrides();
+  if (snapshot.ledger) {
+    const arrivals = io ? await mirrorClockInArrivals(snapshot, today, dashboardOverrides, io) : undefined;
+    snapshot.ledger = applyLedgerOverrides(
+      mirrorLedgerForToday(snapshot.ledger, today, arrivals), await readLedgerOverrides(),
+    );
+  }
   if (snapshot.ledger && isMirrorHost()) snapshot.ledger = await applyCodeDaysToLedger(snapshot.ledger);
-  snapshot.data = applyDashboardOverrides(snapshot.data, await readDashboardOverrides());
+  snapshot.data = applyDashboardOverrides(snapshot.data, dashboardOverrides);
   snapshot.data.today = today;
   snapshot.data.isToday = snapshot.data.viewDay === today;
   snapshot.data.statusState = publicStatusFor(snapshot.data.latest, snapshot.data.settings, now);

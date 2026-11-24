@@ -36,6 +36,7 @@ const sampleDay: LedgerDay = {
   dailyValue: 100,
   scoreParts: { goals: 70, hours: 30 },
   active: true,
+  clockIn: null,
 };
 
 test("clampDailyCount rounds and clamps to the accepted API range", () => {

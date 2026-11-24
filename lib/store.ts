@@ -25,7 +25,9 @@ import {
   quietHourStart,
   scoringEndHour,
   scoringStartHour,
+  shiftDay,
 } from "@/lib/time";
+import { firstArrivals } from "@/lib/clock-in";
 import { RUBRIC_VERSION } from "@/lib/score";
 import { correctableFields, type CorrectableField } from "@/lib/feedback";
 import { channelWeeklyGoal, connectionRequestGoal, validateWeeklyGoal } from "@/lib/weekly-goal";
@@ -1242,6 +1244,48 @@ export async function snapshotCountsByDay(
     }))
     .sort((left, right) => right.day.localeCompare(left.day))
     .slice(0, maxDays);
+}
+
+/**
+ * Each local day's clock-in time ("HH:MM") from `fromDay` through today: the
+ * first frame with a person at the desk at or after the morning capture start,
+ * or null when no frame was. Reads stored presence, so correcting a frame moves
+ * the clock-in with it.
+ */
+export async function clockInArrivals(fromDay: string): Promise<Map<string, string | null>> {
+  const found = await firstArrivalsSince(fromDay);
+  const arrivals = new Map<string, string | null>();
+  for (let day = fromDay, today = localDayKey(new Date()); day <= today; day = shiftDay(day, 1)) {
+    arrivals.set(day, found.get(day) ?? null);
+  }
+  return arrivals;
+}
+
+async function firstArrivalsSince(fromDay: string): Promise<Map<string, string>> {
+  const since = new Date(`${fromDay}T00:00:00Z`);
+  since.setUTCDate(since.getUTCDate() - 1);
+  if (hasPostgresConfig()) {
+    const sql = await sqlClient();
+    const tz = appTimeZone();
+    const result = await sql`
+      SELECT to_char(captured_at AT TIME ZONE ${tz}, 'YYYY-MM-DD') AS day,
+             to_char(MIN(captured_at AT TIME ZONE ${tz}), 'HH24:MI') AS arrived_at
+      FROM snapshots
+      WHERE present
+        AND captured_at >= ${since.toISOString()}
+        AND EXTRACT(HOUR FROM captured_at AT TIME ZONE ${tz})::int >= ${quietHourEnd}
+      GROUP BY 1
+    `;
+    return new Map(
+      result.rows
+        .map((row) => [String(row.day), String(row.arrived_at)] as const)
+        .filter(([day]) => day >= fromDay),
+    );
+  }
+
+  const state = await readLocalState();
+  const recent = state.snapshots.filter((snapshot) => snapshot.present && new Date(snapshot.capturedAt) >= since);
+  return new Map([...firstArrivals(recent)].filter(([day]) => day >= fromDay));
 }
 
 export async function saveHourlyCheckin(

@@ -136,7 +136,7 @@ export type DayHistory = {
 // rolls over.
 export type NudgeState = {
   day: string; // local day YYYY-MM-DD this state covers
-  sent8am: boolean;
+  sentClockIn: boolean; // the 6:15 late-clock-in buzz already fired today
   lastPresentAt: string | null; // ISO of the last fresh present/locked-in capture
   lastAwayNudgeAt: string | null; // ISO of the last "wandered off" buzz
   checkpointsSent: Record<string, boolean>; // checkpoint "at" -> already nudged
@@ -202,7 +202,7 @@ export type WeeklyGoal = {
 };
 
 // One line of the two-way nudge conversation: an outbound bot buzz ("out") or an
-// inbound owner reply ("in"). `kind` tags the type (8am/away/checkpoint/reply/
+// inbound owner reply ("in"). `kind` tags the type (clock-in/8am/away/checkpoint/reply/
 // grant/challenge). Read newest-first for the ledger Nudges panel.
 export type NudgeMessage = {
   id: string;

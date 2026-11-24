@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { scoreWeights, type LedgerData, type LedgerDay } from "@/lib/ledger";
-import { TARGET_LABELS } from "@/lib/ledger-ui";
+import { ClockInRecordCard } from "@/components/ClockIn";
+import { clockInLabel, clockInTone, TARGET_LABELS } from "@/lib/ledger-ui";
 import { shiftDay } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
@@ -62,6 +63,9 @@ function DayPanel({ day, onEdit }: { day: LedgerDay; onEdit: () => void }) {
             {weights.code > 0 ? <div className="flex justify-between gap-2"><dt className="text-zinc-400">Code</dt><dd className="font-mono tabular-nums text-zinc-100">{day.scoreParts.code ?? 0} of {weights.code}</dd></div> : null}
             <div className="flex justify-between gap-2"><dt className="text-zinc-400">Hours</dt><dd className="font-mono tabular-nums text-zinc-100">{day.scoreParts.hours} of {weights.hours}</dd></div>
           </>
+        ) : null}
+        {day.clockIn ? (
+          <div className="flex justify-between gap-2"><dt className="text-zinc-400">Clock-in</dt><dd className={cn("font-mono tabular-nums", clockInTone(day.clockIn).text)}>{clockInLabel(day.clockIn)}{day.clockIn.offense ? " · offense" : ""}</dd></div>
         ) : null}
         <div className="flex justify-between gap-2"><dt className="text-zinc-400">At desk</dt><dd className="font-mono tabular-nums text-zinc-100">{formatHours(day.creditedHours)} h</dd></div>
         <div className="flex justify-between gap-2"><dt className="text-zinc-400">Merged PRs</dt><dd className="font-mono tabular-nums text-zinc-100">{day.merges}</dd></div>
@@ -149,6 +153,8 @@ export function LedgerBoard({ data, onOpenDay }: {
         <Stat label="Today" value={formatHours(today?.creditedHours ?? 0)} of={today?.targets ? `/ ${formatHours(today.targets.hours)} h` : "h"} pct={today?.targets ? today.creditedHours / today.targets.hours : null} />
       </div>
 
+      <ClockInRecordCard data={data} />
+
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_260px]">
         <section className="min-w-0 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4">
           <h2 className="mb-2 text-sm font-medium text-zinc-100">Every day, through Jan 3</h2>
@@ -170,16 +176,20 @@ export function LedgerBoard({ data, onOpenDay }: {
                       <button
                         key={key}
                         type="button"
-                        aria-label={`${day.weekdayLabel} ${day.label}, ${day.dailyValue === null ? `${formatHours(day.creditedHours)} hours` : `score ${day.dailyValue}`}. Open to edit.`}
+                        aria-label={`${day.weekdayLabel} ${day.label}, ${day.dailyValue === null ? `${formatHours(day.creditedHours)} hours` : `score ${day.dailyValue}`}${day.clockIn ? `, ${clockInLabel(day.clockIn)}` : ""}. Open to edit.`}
                         onMouseEnter={() => setFocusDay(key)}
                         onFocus={() => setFocusDay(key)}
                         onClick={() => onOpenDay(key)}
                         className={cn(
-                          "size-6 rounded-[5px] outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-white",
+                          "relative size-6 rounded-[5px] outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-white",
                           HEAT_CLASSES[heatLevel(day)],
                           key === focused?.day && "ring-1 ring-white",
                         )}
-                      />
+                      >
+                        {day.clockIn ? (
+                          <span aria-hidden className={cn("absolute right-0.5 top-0.5 size-1.5 rounded-full", clockInTone(day.clockIn).dot)} />
+                        ) : null}
+                      </button>
                     );
                   })}
                 </div>

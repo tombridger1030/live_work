@@ -32,6 +32,7 @@ import {
   type HoursPace,
   type HoursPaceContext,
 } from "@/lib/hours-pace";
+import { markClockIns, type ClockInMark, type ClockInRecord } from "@/lib/clock-in";
 import type { LedgerEntry, WeeklyGoal } from "@/lib/types";
 import { outreachGoalOf, storedWeeklyGoal } from "@/lib/weekly-goal";
 
@@ -130,6 +131,7 @@ export type LedgerDay = ManualCounts & {
   hoursPace?: HoursPace; // live only; historical dates always use their full goal
   weekendPlan?: WeekendPlanDay[]; // today only, Monday to Saturday: see `weekendPlan`
   active: boolean;
+  clockIn: ClockInMark | null; // null before the 6:15 rule started, on padding, and in the future
 };
 
 /** One weekend day's catch-up bars, as planned from an earlier day of its week. */
@@ -180,6 +182,7 @@ export type LedgerData = {
   }[];
   weeklyChart: { weekStart: string; label: string; weeklyValue: number }[];
   funnel: OutreachFunnel;
+  clockIn: ClockInRecord;
   totals: {
     daysElapsed: number;
     activeDays: number;
@@ -692,6 +695,7 @@ export function assembleLedger(
   rangeStart: string,
   weeklyGoals: WeeklyGoal[] = [],
   hoursPaceContext?: HoursPaceContext,
+  arrivals: Map<string, string | null> = new Map(),
 ): LedgerData {
   if (hoursPaceContext && hoursPaceContext.day !== today) {
     throw new Error(
@@ -700,6 +704,11 @@ export function assembleLedger(
   }
   const startDay = days[0];
   const endDay = days[days.length - 1];
+  const clockIns = markClockIns(
+    days.map((day) => ({ day, inRange: day >= rangeStart && day <= today })),
+    arrivals,
+    today,
+  );
 
   // One goal lookup per week, reused by that week's day bars and by its own
   // totals, so a day can never be scored against a different bar than the week
@@ -808,6 +817,7 @@ export function assembleLedger(
         scoreParts === null ? null : scoreTotal(scoreParts),
       scoreParts,
       active: inRange && isActiveDay(counts, credited),
+      clockIn: clockIns.marks.get(day) ?? null,
     };
   });
 
@@ -908,8 +918,16 @@ export function assembleLedger(
     dailyChart,
     weeklyChart,
     funnel: buildOutreachFunnel(facts, today),
+    clockIn: clockIns.record,
     totals,
   };
+}
+
+/** What each marked day knew about its clock-in, so a rebuilt Ledger keeps its marks. */
+export function ledgerArrivals(days: LedgerDay[]): Map<string, string | null> {
+  return new Map(
+    days.flatMap((day) => (day.clockIn ? [[day.day, day.clockIn.arrivedAt] as const] : [])),
+  );
 }
 
 // Credited hours over some days, to a tenth of an hour.
@@ -1002,5 +1020,6 @@ export function reassembleLedger(
     rangeStart,
     goals,
     hoursPaceContext,
+    ledgerArrivals(data.days),
   );
 }

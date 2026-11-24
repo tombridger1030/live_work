@@ -34,6 +34,8 @@ import { MirrorNotice, type MirrorView } from "@/components/MirrorNotice";
 import { applySignalCorrection } from "@/lib/feedback";
 import { scoreFrom } from "@/lib/score";
 import { isQuietHour } from "@/lib/time";
+import { ClockInChip } from "@/components/ClockIn";
+import { CLOCK_IN_SINCE, firstArrivals, minutesLate, type ClockInMark } from "@/lib/clock-in";
 import { shouldReloadForLatestSnapshot } from "@/lib/return-refresh";
 import { statusLabels } from "@/lib/status";
 import {
@@ -246,6 +248,21 @@ export function Dashboard({
   const frameStripViewportRef = useRef<HTMLDivElement | null>(null);
 
   const liveSnapshotId = data.isToday ? data.latest?.id : null;
+
+  // The viewed day's clock-in, read from its own frames so a presence
+  // correction moves it immediately. The 30-day record lives on the Ledger.
+  const clockIn = useMemo<ClockInMark | null>(() => {
+    if (data.viewDay < CLOCK_IN_SINCE) return null;
+    const arrivedAt =
+      firstArrivals(Object.values(data.hourlyFrames).flat(), data.timeZone).get(data.viewDay) ?? null;
+    if (arrivedAt === null) {
+      return data.isToday
+        ? { status: "waiting", arrivedAt, minutesLate: 0, offense: false }
+        : { status: "no_show", arrivedAt, minutesLate: 0, offense: true };
+    }
+    const late = minutesLate(arrivedAt);
+    return { status: late === 0 ? "on_time" : "late", arrivedAt, minutesLate: late, offense: false };
+  }, [data.viewDay, data.hourlyFrames, data.timeZone, data.isToday]);
 
   // Selectable = days that actually have check-ins, plus live today (whose first
   // check-in may not have landed yet). A Set for O(1) calendar `disabled` checks.
@@ -769,6 +786,7 @@ export function Dashboard({
           </Button>
         </div>
         <div className="flex shrink-0 items-center gap-2 text-xs text-zinc-500">
+          {clockIn ? <ClockInChip mark={clockIn} timeZone={data.timeZone} /> : null}
           {!data.isToday ? (
             <button
               type="button"

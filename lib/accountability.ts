@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { getOptionalEnv } from "@/lib/env";
+import { CLOCK_IN_LABEL, clockInMinuteOfDay } from "@/lib/clock-in";
 import { syncCortalActivity } from "@/lib/github-activity";
 import { newOutreachSends } from "@/lib/ledger";
 import { getDisplayedLedger } from "@/lib/ledger-server";
@@ -10,7 +11,7 @@ import {
   setNudgeState,
 } from "@/lib/store";
 import { sendTelegram } from "@/lib/telegram";
-import { appTimeZone, localDayKey } from "@/lib/time";
+import { appTimeZone, localDayKey, quietHourEnd } from "@/lib/time";
 import {
   captureFreshnessForMirror,
   captureHealthForMirror,
@@ -47,8 +48,6 @@ export function checkpointTarget(
 const AWAY_GRACE_MIN = 20; // off-camera this long with no commit -> "wandered off"
 const COMMIT_SUPPRESS_MIN = 30; // a commit newer than this silences the away nudge
 const AWAY_RENUDGE_MIN = 30; // min gap between repeat away nudges
-const START_HOUR = 8; // working day starts; nothing fires before this
-const START_GRACE_MIN = 10; // minutes past 8am before the "get to your desk" nudge
 const PRESENCE_FRESH_MIN = 10; // a capture older than this can't prove present/away
 export const MAX_SNOOZE_MIN = 240; // hard cap on a single granted mute (4h)
 
@@ -243,7 +242,7 @@ function hmToMinutes(hm: string): number {
 function freshNudgeState(day: string): NudgeState {
   return {
     day,
-    sent8am: false,
+    sentClockIn: false,
     lastPresentAt: null,
     lastAwayNudgeAt: null,
     checkpointsSent: {},
@@ -312,7 +311,7 @@ async function monitorCapture(state: NudgeState, now: Date): Promise<void> {
  * The server accountability sweep, run every ~5 minutes by an external cron.
  * Idempotent: per-day `NudgeState` (persisted on the settings row) guarantees
  * each nudge fires at most once until its condition resets, so repeated calls in
- * the same window never double-buzz. Silent while paused, snoozed, or before 8am.
+ * the same window never double-buzz. Silent while paused, snoozed, or before 6am.
  * GitHub synchronization is independent of those nudge gates: paused/snoozed
  * sweeps still keep Ledger current. GitHub failure is non-fatal and `now` is
  * injectable for tests.
@@ -344,7 +343,7 @@ export async function evaluateAndNudge(now: Date = new Date()): Promise<void> {
     return;
   }
 
-  if (hh < START_HOUR) {
+  if (hh < quietHourEnd) {
     return;
   }
   const minutesOfDay = hh * 60 + mm;
@@ -392,14 +391,15 @@ export async function evaluateAndNudge(now: Date = new Date()): Promise<void> {
     }
   };
 
-  // 8am: past 8:10 and no fresh presence seen yet today.
+  // Clock-in: past 6:15 and no fresh presence seen yet today. The Ledger
+  // records the late mark on its own; this tells you while it still counts.
   if (
-    minutesOfDay >= START_HOUR * 60 + START_GRACE_MIN &&
+    minutesOfDay > clockInMinuteOfDay &&
     state.lastPresentAt === null &&
-    !state.sent8am
+    !state.sentClockIn
   ) {
-    if (await fire("8am", "🌅 Past 8am. Get to your desk.")) {
-      state.sent8am = true;
+    if (await fire("clock-in", `⏰ Past ${CLOCK_IN_LABEL}. You're late to clock in. Get to your desk.`)) {
+      state.sentClockIn = true;
     }
   }
 
