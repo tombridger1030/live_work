@@ -8,7 +8,7 @@ export const CLOCK_IN_SINCE = "2026-11-24";
 // Local "HH:MM" deadlines, newest first. Each day is held to the deadline in
 // force on it, so moving the deadline never rejudges a day already marked.
 const CLOCK_IN_DEADLINES = [
-  { since: "2026-11-25", due: "05:45" },
+  { since: "2026-11-25", due: "06:05" },
   { since: CLOCK_IN_SINCE, due: "06:15" },
 ];
 // The deadline in force from today on.
