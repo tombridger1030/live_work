@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { getOptionalEnv } from "@/lib/env";
-import { CLOCK_IN_LABEL, clockInMinuteOfDay } from "@/lib/clock-in";
+import { clockInDue, minuteOfClock } from "@/lib/clock-in";
 import { syncCortalActivity } from "@/lib/github-activity";
 import { newOutreachSends } from "@/lib/ledger";
 import { getDisplayedLedger } from "@/lib/ledger-server";
@@ -391,14 +391,15 @@ export async function evaluateAndNudge(now: Date = new Date()): Promise<void> {
     }
   };
 
-  // Clock-in: past 6:15 and no fresh presence seen yet today. The Ledger
-  // records the late mark on its own; this tells you while it still counts.
+  // Clock-in: past today's deadline and no fresh presence seen yet today. The
+  // Ledger records the late mark on its own; this tells you while it still counts.
+  const clockInDueToday = clockInDue(today);
   if (
-    minutesOfDay > clockInMinuteOfDay &&
+    minutesOfDay > minuteOfClock(clockInDueToday) &&
     state.lastPresentAt === null &&
     !state.sentClockIn
   ) {
-    if (await fire("clock-in", `⏰ Past ${CLOCK_IN_LABEL}. You're late to clock in. Get to your desk.`)) {
+    if (await fire("clock-in", `⏰ Past ${clockInDueToday.replace(/^0/, "")}. You're late to clock in. Get to your desk.`)) {
       state.sentClockIn = true;
     }
   }

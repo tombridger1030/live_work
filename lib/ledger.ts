@@ -131,7 +131,7 @@ export type LedgerDay = ManualCounts & {
   hoursPace?: HoursPace; // live only; historical dates always use their full goal
   weekendPlan?: WeekendPlanDay[]; // today only, Monday to Saturday: see `weekendPlan`
   active: boolean;
-  clockIn: ClockInMark | null; // null before the 6:15 rule started, on padding, and in the future
+  clockIn: ClockInMark | null; // null before the clock-in rule started, on padding, and in the future
 };
 
 /** One weekend day's catch-up bars, as planned from an earlier day of its week. */

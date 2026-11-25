@@ -1,20 +1,27 @@
 import { appTimeZone, localDayKey, localHour, quietHourEnd } from "@/lib/time";
 import type { SnapshotRow } from "@/lib/types";
 
-// The daily clock-in: at the desk by 6:15 local, every day, no off days. Single
-// source of the rule for the Ledger, the tally, and the Telegram nudge.
-export const CLOCK_IN_HOUR = 6;
-export const CLOCK_IN_MINUTE = 15;
-export const CLOCK_IN_LABEL = "6:15";
+// The daily clock-in: at the desk by the deadline local, every day, no off days.
+// Single source of the rule for the Ledger, the tally, and the Telegram nudge.
 // First day the rule applies. Earlier days predate it and carry no mark.
 export const CLOCK_IN_SINCE = "2026-11-24";
+// Local "HH:MM" deadlines, newest first. Each day is held to the deadline in
+// force on it, so moving the deadline never rejudges a day already marked.
+const CLOCK_IN_DEADLINES = [
+  { since: "2026-11-25", due: "05:45" },
+  { since: CLOCK_IN_SINCE, due: "06:15" },
+];
+// The deadline in force from today on.
+export const CLOCK_IN_DUE = CLOCK_IN_DEADLINES[0].due;
+
+export function clockInDue(day: string): string {
+  return (CLOCK_IN_DEADLINES.find((deadline) => day >= deadline.since) ?? CLOCK_IN_DEADLINES[CLOCK_IN_DEADLINES.length - 1]).due;
+}
 // Late clock-ins let slide inside any rolling window; the next late one inside
 // it is an offense. Roughly the common "three tardies in 30 days" standard,
 // held on a seven-day schedule. A no-show is always an offense.
 export const LATE_ALLOWANCE = 2;
 export const LATE_WINDOW_DAYS = 30;
-
-export const clockInMinuteOfDay = CLOCK_IN_HOUR * 60 + CLOCK_IN_MINUTE;
 
 // "waiting": today, not at the desk yet. Never an offense until the day ends.
 export type ClockInStatus = "on_time" | "late" | "no_show" | "waiting";
@@ -22,6 +29,7 @@ export type ClockInStatus = "on_time" | "late" | "no_show" | "waiting";
 export type ClockInMark = {
   status: ClockInStatus;
   arrivedAt: string | null; // local "HH:MM" of the first frame at the desk
+  due: string; // local "HH:MM" deadline in force that day
   minutesLate: number;
   offense: boolean;
 };
@@ -35,13 +43,13 @@ export type ClockInRecord = {
   onTimeStreak: number; // consecutive on-time days ending today (or yesterday while today waits)
 };
 
-function minuteOfClock(clock: string): number {
+export function minuteOfClock(clock: string): number {
   const [hour, minute] = clock.split(":").map(Number);
   return hour * 60 + minute;
 }
 
-export function minutesLate(arrivedAt: string): number {
-  return Math.max(0, minuteOfClock(arrivedAt) - clockInMinuteOfDay);
+export function minutesLate(arrivedAt: string, due: string): number {
+  return Math.max(0, minuteOfClock(arrivedAt) - minuteOfClock(due));
 }
 
 function localClock(date: Date, timeZone: string): string {
@@ -116,20 +124,21 @@ export function markClockIns(
       continue;
     }
     const arrivedAt = arrivals.get(day) ?? null;
+    const due = clockInDue(day);
     if (arrivedAt === null) {
       const waiting = day === today;
-      marks.set(day, { status: waiting ? "waiting" : "no_show", arrivedAt, minutesLate: 0, offense: !waiting });
+      marks.set(day, { status: waiting ? "waiting" : "no_show", arrivedAt, due, minutesLate: 0, offense: !waiting });
       continue;
     }
-    const late = minutesLate(arrivedAt);
+    const late = minutesLate(arrivedAt, due);
     if (late === 0) {
-      marks.set(day, { status: "on_time", arrivedAt, minutesLate: 0, offense: false });
+      marks.set(day, { status: "on_time", arrivedAt, due, minutesLate: 0, offense: false });
       continue;
     }
     lateDays.push(day);
     const windowStart = shiftDay(day, -(LATE_WINDOW_DAYS - 1));
     const lateInWindow = lateDays.filter((lateDay) => lateDay >= windowStart).length;
-    marks.set(day, { status: "late", arrivedAt, minutesLate: late, offense: lateInWindow > LATE_ALLOWANCE });
+    marks.set(day, { status: "late", arrivedAt, due, minutesLate: late, offense: lateInWindow > LATE_ALLOWANCE });
   }
 
   const windowStart = shiftDay(today, -(LATE_WINDOW_DAYS - 1));

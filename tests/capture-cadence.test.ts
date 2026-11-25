@@ -149,7 +149,7 @@ test("captureCadenceFor resets the away streak at the morning capture start", ()
   const latest = snapshot("overnight-away", "2026-06-20T00:30:00.000Z", "away");
 
   expect(
-    captureCadenceFor(latest, [latest], new Date("2026-06-20T06:05:00.000Z")),
+    captureCadenceFor(latest, [latest], new Date("2026-06-20T05:05:00.000Z")),
   ).toEqual({
     due: true,
     intervalMinutes: 5,

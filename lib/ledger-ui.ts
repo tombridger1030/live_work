@@ -1,4 +1,4 @@
-import { CLOCK_IN_LABEL, type ClockInMark } from "@/lib/clock-in";
+import type { ClockInMark } from "@/lib/clock-in";
 import { newTouches } from "@/lib/ledger-fields";
 import type {
   DaySends,
@@ -118,7 +118,7 @@ export function formatLateness(minutes: number): string {
   return rest === 0 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 60)}h ${rest}m`;
 }
 
-// "overdue" is a waiting day the viewer's clock already knows is past 6:15.
+// "overdue" is a waiting day the viewer's clock already knows is past its deadline.
 export type ClockInView = ClockInMark["status"] | "overdue";
 
 export function clockInView(mark: ClockInMark, pastClockIn = false): ClockInView {
@@ -137,7 +137,7 @@ export function clockInLabel(mark: ClockInMark, pastClockIn = false): string {
     case "overdue":
       return `Late · not in`;
     default:
-      return `Due ${CLOCK_IN_LABEL}`;
+      return `Due ${formatClock(mark.due)}`;
   }
 }
 
@@ -151,7 +151,7 @@ export function clockInSentence(mark: ClockInMark): string {
     case "no_show":
       return "no clock-in, no-show offense";
     default:
-      return `not clocked in yet, due ${CLOCK_IN_LABEL}`;
+      return `not clocked in yet, due ${formatClock(mark.due)}`;
   }
 }
 

@@ -101,18 +101,19 @@ export function previousHourWindow(now = new Date()): {
 }
 
 // Overnight quiet window: no capture happens and these hours are hidden on the
-// timeline. Half-open [start, end) in local time, so midnight–5:59am is quiet and
-// capture resumes at 6am (the working day runs 6am→12am, the owner's minimum sleep
-// in between). Single source for both the agent and the page.
+// timeline. Half-open [start, end) in local time, so midnight–4:59am is quiet and
+// capture resumes at 5am, ahead of the 5:45 clock-in (the working day runs
+// 5am→12am, the owner's minimum sleep in between). Single source for both the
+// agent and the page.
 export const quietHourStart = 0;
-export const quietHourEnd = 6;
+export const quietHourEnd = 5;
 
 export function isQuietHour(hour: number): boolean {
   return hour >= quietHourStart && hour < quietHourEnd;
 }
 
 // Minutes elapsed since the most recent morning capture start (quietHourEnd,
-// 6am local). Hours before 6am (the quiet window)
+// 5am local). Hours before 5am (the quiet window)
 // belong to the PREVIOUS working day, so their morning is yesterday's 6am and
 // overnight away streaks stay intact. This is the daily AFK reset boundary:
 // capture cadence never carries an away streak across it, so a fresh morning

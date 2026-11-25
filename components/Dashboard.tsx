@@ -35,7 +35,7 @@ import { applySignalCorrection } from "@/lib/feedback";
 import { scoreFrom } from "@/lib/score";
 import { isQuietHour } from "@/lib/time";
 import { ClockInChip } from "@/components/ClockIn";
-import { CLOCK_IN_SINCE, firstArrivals, minutesLate, type ClockInMark } from "@/lib/clock-in";
+import { CLOCK_IN_SINCE, clockInDue, firstArrivals, minutesLate, type ClockInMark } from "@/lib/clock-in";
 import { shouldReloadForLatestSnapshot } from "@/lib/return-refresh";
 import { statusLabels } from "@/lib/status";
 import {
@@ -255,13 +255,14 @@ export function Dashboard({
     if (data.viewDay < CLOCK_IN_SINCE) return null;
     const arrivedAt =
       firstArrivals(Object.values(data.hourlyFrames).flat(), data.timeZone).get(data.viewDay) ?? null;
+    const due = clockInDue(data.viewDay);
     if (arrivedAt === null) {
       return data.isToday
-        ? { status: "waiting", arrivedAt, minutesLate: 0, offense: false }
-        : { status: "no_show", arrivedAt, minutesLate: 0, offense: true };
+        ? { status: "waiting", arrivedAt, due, minutesLate: 0, offense: false }
+        : { status: "no_show", arrivedAt, due, minutesLate: 0, offense: true };
     }
-    const late = minutesLate(arrivedAt);
-    return { status: late === 0 ? "on_time" : "late", arrivedAt, minutesLate: late, offense: false };
+    const late = minutesLate(arrivedAt, due);
+    return { status: late === 0 ? "on_time" : "late", arrivedAt, due, minutesLate: late, offense: false };
   }, [data.viewDay, data.hourlyFrames, data.timeZone, data.isToday]);
 
   // Selectable = days that actually have check-ins, plus live today (whose first

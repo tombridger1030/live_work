@@ -3,14 +3,14 @@
 import { useEffect, useState } from "react";
 import { AlarmClock } from "lucide-react";
 import {
-  CLOCK_IN_LABEL,
+  CLOCK_IN_DUE,
   LATE_ALLOWANCE,
   LATE_WINDOW_DAYS,
-  clockInMinuteOfDay,
+  minuteOfClock,
   type ClockInMark,
 } from "@/lib/clock-in";
 import type { LedgerData } from "@/lib/ledger";
-import { clockInLabel, clockInSentence, clockInTone } from "@/lib/ledger-ui";
+import { clockInLabel, clockInSentence, clockInTone, formatClock } from "@/lib/ledger-ui";
 import { cn } from "@/lib/utils";
 
 function minuteOfDayIn(timeZone: string): number {
@@ -20,29 +20,29 @@ function minuteOfDayIn(timeZone: string): number {
 }
 
 /**
- * True once the viewer's clock in `timeZone` is past 6:15. Checked only after
+ * True once the viewer's clock in `timeZone` is past `due`. Checked only after
  * hydration so the server render never disagrees with the client's.
  */
-function usePastClockIn(timeZone: string | undefined): boolean {
+function usePastClockIn(timeZone: string | undefined, due: string): boolean {
   const [past, setPast] = useState(false);
   useEffect(() => {
     if (!timeZone) return;
-    const sync = () => setPast(minuteOfDayIn(timeZone) > clockInMinuteOfDay);
+    const sync = () => setPast(minuteOfDayIn(timeZone) > minuteOfClock(due));
     sync();
     const interval = window.setInterval(sync, 30_000);
     return () => window.clearInterval(interval);
-  }, [timeZone]);
+  }, [timeZone, due]);
   return past;
 }
 
-/** One day's clock-in as a compact chip. Pass `timeZone` to turn a waiting today red after 6:15. */
+/** One day's clock-in as a compact chip. Pass `timeZone` to turn a waiting today red after its deadline. */
 export function ClockInChip({ mark, timeZone, className }: { mark: ClockInMark; timeZone?: string; className?: string }) {
-  const past = usePastClockIn(mark.status === "waiting" ? timeZone : undefined);
+  const past = usePastClockIn(mark.status === "waiting" ? timeZone : undefined, mark.due);
   const tone = clockInTone(mark, past);
   return (
     <span
       className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium", tone.chip, tone.text, className)}
-      title={`Clock-in ${CLOCK_IN_LABEL}: ${clockInSentence(mark)}`}
+      title={`Clock-in ${formatClock(mark.due)}: ${clockInSentence(mark)}`}
     >
       <AlarmClock className="size-3.5" aria-hidden />
       {clockInLabel(mark, past)}
@@ -74,7 +74,7 @@ export function ClockInRecordCard({ data }: { data: LedgerData }) {
   return (
     <section className="min-w-0 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-sm font-medium text-zinc-100">Clock-in · {CLOCK_IN_LABEL} every day</h2>
+        <h2 className="text-sm font-medium text-zinc-100">Clock-in · {formatClock(CLOCK_IN_DUE)} every day</h2>
         {todayMark ? <ClockInChip mark={todayMark} /> : null}
       </div>
       {data.today < record.since ? (
@@ -103,7 +103,7 @@ export function ClockInRecordCard({ data }: { data: LedgerData }) {
         </div>
       )}
       <p className="mt-3 text-xs text-zinc-500">
-        At the desk by {CLOCK_IN_LABEL} is on time. {LATE_ALLOWANCE} late clock-ins in any {LATE_WINDOW_DAYS} days are let slide; the next is an offense. A no-show always is.
+        At the desk by {formatClock(CLOCK_IN_DUE)} is on time. {LATE_ALLOWANCE} late clock-ins in any {LATE_WINDOW_DAYS} days are let slide; the next is an offense. A no-show always is.
       </p>
     </section>
   );
