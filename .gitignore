@@ -22,3 +22,6 @@ tasks/
 
 # Local security reports
 .gstack/
+
+# Firecrawl CLI cache
+.firecrawl/
