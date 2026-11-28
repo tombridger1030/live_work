@@ -696,6 +696,7 @@ export function assembleLedger(
   weeklyGoals: WeeklyGoal[] = [],
   hoursPaceContext?: HoursPaceContext,
   arrivals: Map<string, string | null> = new Map(),
+  dues: Map<string, string> = new Map(),
 ): LedgerData {
   if (hoursPaceContext && hoursPaceContext.day !== today) {
     throw new Error(
@@ -708,6 +709,7 @@ export function assembleLedger(
     days.map((day) => ({ day, inRange: day >= rangeStart && day <= today })),
     arrivals,
     today,
+    dues,
   );
 
   // One goal lookup per week, reused by that week's day bars and by its own
@@ -930,6 +932,11 @@ export function ledgerArrivals(days: LedgerDay[]): Map<string, string | null> {
   );
 }
 
+/** The deadline each marked day was held to, so a rebuilt Ledger keeps it without the Plan. */
+export function ledgerDues(days: LedgerDay[]): Map<string, string> {
+  return new Map(days.flatMap((day) => (day.clockIn ? [[day.day, day.clockIn.due] as const] : [])));
+}
+
 // Credited hours over some days, to a tenth of an hour.
 function sumHours(days: LedgerDay[]): number {
   return (
@@ -1021,5 +1028,6 @@ export function reassembleLedger(
     goals,
     hoursPaceContext,
     ledgerArrivals(data.days),
+    ledgerDues(data.days),
   );
 }

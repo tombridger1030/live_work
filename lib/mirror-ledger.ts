@@ -3,6 +3,7 @@ import {
   dayRange,
   LEDGER_WEEKS,
   ledgerArrivals,
+  ledgerDues,
   ledgerEntryFromDay,
   WEEKLY_HOURS_TARGET,
   WEEKLY_REACHOUT_TARGET,
@@ -42,12 +43,14 @@ function publishedGoals(weeks: PublishedWeek[]): WeeklyGoal[] {
  * This is the boundary for snapshots published by any Mac version: counts a
  * snapshot lacks read as 0 and legacy week targets become legacy goals, so the
  * result always has the current shape. `arrivals` replaces the published
- * clock-ins, since a Mac on an older version publishes none.
+ * clock-ins, since a Mac on an older version publishes none, and `dues` the
+ * published deadlines, since an older Mac does not read the Plan.
  */
 export function mirrorLedgerForToday(
   data: LedgerData,
   today: string,
   arrivals: Map<string, string | null> = ledgerArrivals(data.days),
+  dues: Map<string, string> = ledgerDues(data.days),
 ): LedgerData {
   if (!isValidDayKey(today)) throw new Error("Invalid Ledger day");
   const monday = weekStartForDay(today);
@@ -68,5 +71,6 @@ export function mirrorLedgerForToday(
     publishedGoals(data.weeks as PublishedWeek[]),
     undefined,
     arrivals,
+    dues,
   );
 }

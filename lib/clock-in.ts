@@ -1,3 +1,4 @@
+import type { PlanBlock } from "@/lib/plan";
 import { appTimeZone, localDayKey, localHour, quietHourEnd } from "@/lib/time";
 import type { SnapshotRow } from "@/lib/types";
 
@@ -5,18 +6,53 @@ import type { SnapshotRow } from "@/lib/types";
 // Single source of the rule for the Ledger, the tally, and the Telegram nudge.
 // First day the rule applies. Earlier days predate it and carry no mark.
 export const CLOCK_IN_SINCE = "2026-11-24";
-// Local "HH:MM" deadlines, newest first. Each day is held to the deadline in
-// force on it, so moving the deadline never rejudges a day already marked.
-const CLOCK_IN_DEADLINES = [
+// First day the deadline follows the owner's Plan. Earlier days keep the fixed
+// deadline in force on them, so changing the rule never rejudges a marked day.
+export const CLOCK_IN_PLAN_SINCE = "2026-11-28";
+const FIXED_DEADLINES = [
   { since: "2026-11-25", due: "06:05" },
   { since: CLOCK_IN_SINCE, due: "06:15" },
 ];
-// The deadline in force from today on.
-export const CLOCK_IN_DUE = CLOCK_IN_DEADLINES[0].due;
+// The latest a day's deadline can be, whatever the Plan says.
+export const CLOCK_IN_WEEKDAY_CAP = "07:15";
+export const CLOCK_IN_WEEKEND_CAP = "09:15";
 
-export function clockInDue(day: string): string {
-  return (CLOCK_IN_DEADLINES.find((deadline) => day >= deadline.since) ?? CLOCK_IN_DEADLINES[CLOCK_IN_DEADLINES.length - 1]).due;
+function clockOfMinute(minute: number): string {
+  return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 }
+
+/**
+ * The local "HH:MM" deadline in force on `day`. From CLOCK_IN_PLAN_SINCE it is
+ * the start of the day's first planned work block (`firstWorkStart`, minutes
+ * after local midnight), never later than the weekday or weekend cap and never
+ * earlier than the morning capture start, before which no arrival is seen.
+ */
+export function clockInDue(day: string, firstWorkStart: number | null = null): string {
+  if (day < CLOCK_IN_PLAN_SINCE) {
+    return (FIXED_DEADLINES.find((deadline) => day >= deadline.since) ?? FIXED_DEADLINES[FIXED_DEADLINES.length - 1]).due;
+  }
+  const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
+  const cap = minuteOfClock(weekday === 0 || weekday === 6 ? CLOCK_IN_WEEKEND_CAP : CLOCK_IN_WEEKDAY_CAP);
+  if (firstWorkStart === null) return clockOfMinute(cap);
+  return clockOfMinute(Math.max(quietHourEnd * 60, Math.min(firstWorkStart, cap)));
+}
+
+/**
+ * Each day's deadline from the Plan, for the days it plans work on. Away blocks
+ * do not count: being away is not being at the desk. A day it omits has no work
+ * planned, so `clockInDue(day)` is its deadline. Holds only "HH:MM" values, so
+ * it may travel in public payloads where the plan itself never does.
+ */
+export function clockInDues(blocks: Pick<PlanBlock, "day" | "start" | "kind">[]): Map<string, string> {
+  const firstWork = new Map<string, number>();
+  for (const block of blocks) {
+    if (block.kind !== "work") continue;
+    const earliest = firstWork.get(block.day);
+    if (earliest === undefined || block.start < earliest) firstWork.set(block.day, block.start);
+  }
+  return new Map([...firstWork].map(([day, start]) => [day, clockInDue(day, start)]));
+}
+
 // Late clock-ins let slide inside any rolling window; the next late one inside
 // it is an offense. Roughly the common "three tardies in 30 days" standard,
 // held on a seven-day schedule. A no-show is always an offense.
@@ -99,7 +135,8 @@ function shiftDay(day: string, count: number): string {
  *
  * `arrivals` holds what is known per day: a clock-in time, or null when the
  * day's frames were seen and none was at the desk. A day it does not mention
- * has no evidence either way and gets no mark.
+ * has no evidence either way and gets no mark. `dues` holds each day's resolved
+ * deadline (see `clockInDues`); a day it omits gets `clockInDue(day)`.
  *
  * A day is tracked when it is a real elapsed day (`inRange`) on or after
  * CLOCK_IN_SINCE. A late clock-in is an offense once more than LATE_ALLOWANCE
@@ -111,6 +148,7 @@ export function markClockIns(
   days: { day: string; inRange: boolean }[],
   arrivals: Map<string, string | null>,
   today: string,
+  dues: Map<string, string> = new Map(),
 ): { marks: Map<string, ClockInMark>; record: ClockInRecord } {
   const marks = new Map<string, ClockInMark>();
   const lateDays: string[] = [];
@@ -124,7 +162,7 @@ export function markClockIns(
       continue;
     }
     const arrivedAt = arrivals.get(day) ?? null;
-    const due = clockInDue(day);
+    const due = dues.get(day) ?? clockInDue(day);
     if (arrivedAt === null) {
       const waiting = day === today;
       marks.set(day, { status: waiting ? "waiting" : "no_show", arrivedAt, due, minutesLate: 0, offense: !waiting });

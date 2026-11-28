@@ -5,6 +5,8 @@ import { publicStatusFor, type PublicStatusState } from "@/lib/status";
 import type { AverageStats, AverageWindow, DayHistory, HourlyCheckin, Settings, SnapshotRow, TodayStats } from "@/lib/types";
 import { visionHealthFrom, type VisionHealth } from "@/lib/vision-health";
 import { readCaptureHealth } from "@/lib/capture-health";
+import { clockInDue } from "@/lib/clock-in";
+import { readClockInDues } from "@/lib/plan-store";
 
 
 // Cache the slow, mostly historical reads (a year-wide aggregate, old per-day
@@ -41,6 +43,7 @@ export type DashboardData = {
   history: DayHistory[]; // recent per-day focus aggregates for the heatmap, newest first
   averages: AverageStats; // rolling 7/30-day averages over recent present days
   vision: VisionHealth; // whether the vision model is reading frames right now; drives the outage banner
+  clockInDue?: string; // viewDay's local "HH:MM" clock-in deadline from the Plan; absent from older publications
 };
 
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -266,7 +269,7 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
   const readHourlyForViewDay = shouldReadViewDayUncached(viewDay, today) ? hourlyForDay : cachedHourlyForDay;
   const readSnapshotsForViewDay = shouldReadViewDayUncached(viewDay, today) ? snapshotsForDay : cachedSnapshotsForDay;
 
-  const [latest, hourly, settings, daySnapshots, days, history, recentHours, snapshotCounts, captureHealth] = await Promise.all([
+  const [latest, hourly, settings, daySnapshots, days, history, recentHours, snapshotCounts, captureHealth, clockInDues] = await Promise.all([
     latestSnapshot(),
     readHourlyForViewDay(viewDay),
     getSettings(),
@@ -276,6 +279,7 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
     cachedRecentScoringHours(AVERAGE_WINDOW_DAYS),
     cachedSnapshotCountsByDay(AVERAGE_WINDOW_DAYS),
     readCaptureHealth(),
+    readClockInDues(),
   ]);
 
   // Every snapshot grouped by its local hour. The hero must never borrow a
@@ -330,6 +334,7 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
     previousStats,
     history,
     // Only meaningful for today: a past day's outage is history, not a live alarm.
-    vision: isToday ? visionHealthFrom(daySnapshots, now) : { status: "ok" as const, failing: 0, since: null }
+    vision: isToday ? visionHealthFrom(daySnapshots, now) : { status: "ok" as const, failing: 0, since: null },
+    clockInDue: clockInDues.get(viewDay) ?? clockInDue(viewDay),
   };
 }

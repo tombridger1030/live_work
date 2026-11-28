@@ -5,6 +5,7 @@ import type { LedgerData } from "@/lib/ledger";
 import { refreshCortalActivitySoon } from "@/lib/github-activity";
 import { isMirrorHost, readLatestMirror } from "@/lib/mirror";
 import { clockInArrivals, daysWithData, getLedgerEntries, getWeeklyGoals, snapshotCountsByDay } from "@/lib/store";
+import { readClockInDues } from "@/lib/plan-store";
 import { localDayKey, shiftDay, weekStartForDay } from "@/lib/time";
 
 
@@ -47,15 +48,16 @@ async function loadLedgerData(today: string): Promise<LedgerData> {
 
   const allDays = dayRange(startMonday, endSunday);
 
-  const [entriesList, counts, weeklyGoals, arrivals] = await Promise.all([
+  const [entriesList, counts, weeklyGoals, arrivals, dues] = await Promise.all([
     getLedgerEntries(rangeStart, today),
     snapshotCountsByDay(LEDGER_WEEKS * 7 + 14),
     getWeeklyGoals(),
-    clockInArrivals(rangeStart)
+    clockInArrivals(rangeStart),
+    readClockInDues(),
   ]);
   const entries = new Map(entriesList.map((entry) => [entry.day, entry]));
   const hoursByDay = new Map(counts.map((count) => [count.day, hoursFromPresent(count.present)]));
-  return assembleLedger(allDays, entries, hoursByDay, today, rangeStart, weeklyGoals, undefined, arrivals);
+  return assembleLedger(allDays, entries, hoursByDay, today, rangeStart, weeklyGoals, undefined, arrivals, dues);
 }
 
 /**

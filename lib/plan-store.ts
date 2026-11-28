@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { BlobPreconditionFailedError, get, put } from "@vercel/blob";
+import { clockInDues } from "@/lib/clock-in";
 import { applyPlanChange, emptyPlanDoc, parsePlanDoc, type PlanChange, type PlanDoc } from "@/lib/plan";
 
 const PLAN_PATHNAME = "private/plan.json";
@@ -79,6 +80,20 @@ export function defaultPlanStore(): PlanStore {
   if (process.env.BLOB_READ_WRITE_TOKEN) return createBlobPlanStore();
   if (process.env.VERCEL) throw new Error("Plan storage is not configured");
   return createFilePlanStore(path.join(process.env.WORK_LIVE_DATA_DIR || path.join(process.cwd(), ".work-live"), "plan.json"));
+}
+
+/**
+ * Each day's clock-in deadline from the saved Plan (see `clockInDues`). A failed
+ * read logs and returns no deadlines, so every day falls back to its cap rather
+ * than taking the page or the nudge down.
+ */
+export async function readClockInDues(): Promise<Map<string, string>> {
+  try {
+    return clockInDues((await defaultPlanStore().read()).doc.blocks);
+  } catch (error) {
+    console.warn("[work-live] Could not read the Plan for clock-in deadlines", (error as Error).message);
+    return new Map();
+  }
 }
 
 /**

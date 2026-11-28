@@ -4,6 +4,7 @@ import { clockInDue, minuteOfClock } from "@/lib/clock-in";
 import { syncCortalActivity } from "@/lib/github-activity";
 import { newOutreachSends } from "@/lib/ledger";
 import { getDisplayedLedger } from "@/lib/ledger-server";
+import { readClockInDues } from "@/lib/plan-store";
 import {
   appendNudgeMessage,
   getSettings,
@@ -393,7 +394,7 @@ export async function evaluateAndNudge(now: Date = new Date()): Promise<void> {
 
   // Clock-in: past today's deadline and no fresh presence seen yet today. The
   // Ledger records the late mark on its own; this tells you while it still counts.
-  const clockInDueToday = clockInDue(today);
+  const clockInDueToday = (await readClockInDues()).get(today) ?? clockInDue(today);
   if (
     minutesOfDay > minuteOfClock(clockInDueToday) &&
     state.lastPresentAt === null &&

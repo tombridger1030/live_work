@@ -1,6 +1,7 @@
 import { archiveFrame, archiveIncludes, archiveIO, archivePath, listArchivedDays } from "@/lib/mirror-archive";
 import { localDayKey, shiftDay } from "@/lib/time";
-import { CLOCK_IN_SINCE, LATE_WINDOW_DAYS, firstArrivals } from "@/lib/clock-in";
+import { CLOCK_IN_SINCE, LATE_WINDOW_DAYS, clockInDue, firstArrivals } from "@/lib/clock-in";
+import { readClockInDues } from "@/lib/plan-store";
 import { dayRange } from "@/lib/ledger";
 import { applyCodeDaysToLedger } from "@/lib/code-persistence";
 import { publicStatusFor } from "@/lib/status";
@@ -370,15 +371,16 @@ async function applyMirrorReadState(
   io?: typeof archiveIO,
 ): Promise<MirrorSnapshot> {
   const today = localDayKey(now);
-  const dashboardOverrides = await readDashboardOverrides();
+  const [dashboardOverrides, dues] = await Promise.all([readDashboardOverrides(), readClockInDues()]);
   if (snapshot.ledger) {
     const arrivals = io ? await mirrorClockInArrivals(snapshot, today, dashboardOverrides, io) : undefined;
     snapshot.ledger = applyLedgerOverrides(
-      mirrorLedgerForToday(snapshot.ledger, today, arrivals), await readLedgerOverrides(),
+      mirrorLedgerForToday(snapshot.ledger, today, arrivals, dues), await readLedgerOverrides(),
     );
   }
   if (snapshot.ledger && isMirrorHost()) snapshot.ledger = await applyCodeDaysToLedger(snapshot.ledger);
   snapshot.data = applyDashboardOverrides(snapshot.data, dashboardOverrides);
+  snapshot.data.clockInDue = dues.get(snapshot.data.viewDay) ?? clockInDue(snapshot.data.viewDay);
   snapshot.data.today = today;
   snapshot.data.isToday = snapshot.data.viewDay === today;
   snapshot.data.statusState = publicStatusFor(snapshot.data.latest, snapshot.data.settings, now);

@@ -255,7 +255,7 @@ export function Dashboard({
     if (data.viewDay < CLOCK_IN_SINCE) return null;
     const arrivedAt =
       firstArrivals(Object.values(data.hourlyFrames).flat(), data.timeZone).get(data.viewDay) ?? null;
-    const due = clockInDue(data.viewDay);
+    const due = data.clockInDue ?? clockInDue(data.viewDay);
     if (arrivedAt === null) {
       return data.isToday
         ? { status: "waiting", arrivedAt, due, minutesLate: 0, offense: false }
@@ -263,7 +263,7 @@ export function Dashboard({
     }
     const late = minutesLate(arrivedAt, due);
     return { status: late === 0 ? "on_time" : "late", arrivedAt, due, minutesLate: late, offense: false };
-  }, [data.viewDay, data.hourlyFrames, data.timeZone, data.isToday]);
+  }, [data.viewDay, data.clockInDue, data.hourlyFrames, data.timeZone, data.isToday]);
 
   // Selectable = days that actually have check-ins, plus live today (whose first
   // check-in may not have landed yet). A Set for O(1) calendar `disabled` checks.
