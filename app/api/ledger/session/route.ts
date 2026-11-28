@@ -1,4 +1,4 @@
-import { createOwnerSessionToken, isOwnerSecret, OWNER_SESSION_COOKIE, OWNER_SESSION_MAX_AGE_SECONDS, jsonError } from "@/lib/auth";
+import { isOwnerSecret, jsonError, ownerSessionCookie } from "@/lib/auth";
 import { getOptionalEnv, isProductionLike } from "@/lib/env";
 import { checkOwnerSessionRateLimit } from "@/lib/rate-limit";
 
@@ -37,12 +37,7 @@ export async function POST(request: Request): Promise<Response> {
     return jsonError("Unauthorized", 401);
   }
 
-  const token = createOwnerSessionToken(getOptionalEnv("OWNER_SECRET") as string);
-  const secure = isProductionLike() ? "; Secure" : "";
   const response = Response.json({ ok: true });
-  response.headers.set(
-    "Set-Cookie",
-    `${OWNER_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${OWNER_SESSION_MAX_AGE_SECONDS}${secure}`
-  );
+  response.headers.set("Set-Cookie", ownerSessionCookie(getOptionalEnv("OWNER_SECRET") as string, isProductionLike()));
   return response;
 }

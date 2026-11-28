@@ -4,6 +4,9 @@ import { appTimeZone, captureIntervalMinutes, isScoringHour, localDayKey, localH
 import { publicStatusFor, type PublicStatusState } from "@/lib/status";
 import type { AverageStats, AverageWindow, DayHistory, HourlyCheckin, Settings, SnapshotRow, TodayStats } from "@/lib/types";
 import { visionHealthFrom, type VisionHealth } from "@/lib/vision-health";
+import { readCaptureHealth } from "@/lib/capture-health";
+import { clockInDue } from "@/lib/clock-in";
+import { readClockInDues } from "@/lib/plan-store";
 
 
 // Cache the slow, mostly historical reads (a year-wide aggregate, old per-day
@@ -29,6 +32,7 @@ export type DashboardData = {
   nextDay: string | null; // nearest later day with data (never the future), else null
   dataDays: string[]; // every local day with at least one check-in, newest first; powers the date picker
   latest: SnapshotRow | null; // live latest snapshot; drives the live status today
+  lastActualCaptureAt: string | null; // last successful image capture, independent of viewDay
   statusState: PublicStatusState; // live status; only meaningful when isToday
   hourly: HourlyCheckin[]; // viewDay's per-hour aggregates
   hourlyFrames: Record<number, SnapshotRow[]>; // viewDay's snapshots grouped by local hour, ascending
@@ -39,6 +43,7 @@ export type DashboardData = {
   history: DayHistory[]; // recent per-day focus aggregates for the heatmap, newest first
   averages: AverageStats; // rolling 7/30-day averages over recent present days
   vision: VisionHealth; // whether the vision model is reading frames right now; drives the outage banner
+  clockInDue?: string; // viewDay's local "HH:MM" clock-in deadline from the Plan; absent from older publications
 };
 
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -69,12 +74,24 @@ export function shouldReadViewDayUncached(viewDay: string, today: string): boole
   return viewDay === today;
 }
 
+/** Picks a hero snapshot only from the requested local day. */
+export function latestForViewDay(
+  latest: SnapshotRow | null,
+  daySnapshots: SnapshotRow[],
+  viewDay: string,
+  today: string,
+): SnapshotRow | null {
+  const dayLast = daySnapshots.at(-1) ?? null;
+  if (viewDay !== today) return dayLast;
+  return latest && localDayKey(new Date(latest.capturedAt)) === viewDay ? latest : null;
+}
+
 function criticalHourCount(hourly: HourlyCheckin[]): number {
   return hourly.filter((checkin) => isScoringHour(checkin.hour) && checkin.critical).length;
 }
 
 export function dayStats(snapshots: SnapshotRow[], hourly: HourlyCheckin[]): TodayStats {
-  // Only the 8am–11pm scoring window counts toward the day; hours outside it
+  // Only the 6am-midnight scoring window counts toward the day; hours outside it
   // (overnight, late night) are shown elsewhere but never scored.
   const scoped = snapshots.filter((snapshot) => isScoringHour(localHour(new Date(snapshot.capturedAt))));
   const presentSnapshots = scoped.filter((snapshot) => snapshot.present);
@@ -252,7 +269,7 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
   const readHourlyForViewDay = shouldReadViewDayUncached(viewDay, today) ? hourlyForDay : cachedHourlyForDay;
   const readSnapshotsForViewDay = shouldReadViewDayUncached(viewDay, today) ? snapshotsForDay : cachedSnapshotsForDay;
 
-  const [latest, hourly, settings, daySnapshots, days, history, recentHours, snapshotCounts] = await Promise.all([
+  const [latest, hourly, settings, daySnapshots, days, history, recentHours, snapshotCounts, captureHealth, clockInDues] = await Promise.all([
     latestSnapshot(),
     readHourlyForViewDay(viewDay),
     getSettings(),
@@ -260,12 +277,15 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
     cachedDaysWithData(),
     cachedDailyHistory(HISTORY_DAYS),
     cachedRecentScoringHours(AVERAGE_WINDOW_DAYS),
-    cachedSnapshotCountsByDay(AVERAGE_WINDOW_DAYS)
+    cachedSnapshotCountsByDay(AVERAGE_WINDOW_DAYS),
+    readCaptureHealth(),
+    readClockInDues(),
   ]);
 
-  // Every snapshot grouped by its local hour; the hero shows the latest, the
-  // hour-detail filmstrip shows them all.
+  // Every snapshot grouped by its local hour. The hero must never borrow a
+  // snapshot from another local day when today has not captured anything yet.
   const hourlyFrames = framesByHour(daySnapshots);
+  const latestForView = latestForViewDay(latest, daySnapshots, viewDay, today);
 
   // Rolling averages are window-anchored to real today, independent of viewDay.
   const snapshotsByDay = new Map(
@@ -275,13 +295,12 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
   const averages = buildAverageStats(daily);
   const previousStats = await previousStatsForViewDay(daily, viewDay, isToday, now, recentHours);
 
-  const dayLast = daySnapshots.at(-1) ?? null;
   const defaultHour = isToday
-    ? latest
-      ? localHour(new Date(latest.capturedAt))
+    ? latestForView
+      ? localHour(new Date(latestForView.capturedAt))
       : null
-    : dayLast
-      ? localHour(new Date(dayLast.capturedAt))
+    : latestForView
+      ? localHour(new Date(latestForView.capturedAt))
       : null;
 
   // Navigate only across days that actually have data; never into the future.
@@ -303,8 +322,9 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
     nextDay,
     dataDays: days,
     timeZone: appTimeZone(),
-    latest,
-    statusState: publicStatusFor(latest, settings, now),
+    latest: latestForView,
+    lastActualCaptureAt: captureHealth.lastImageAt ?? (latest?.captureSource === "absent" ? null : latest?.capturedAt ?? null),
+    statusState: publicStatusFor(latestForView, settings, now),
     hourly,
     hourlyFrames,
     defaultHour,
@@ -314,6 +334,7 @@ export async function getDashboardData(now = new Date(), requestedDay?: string):
     previousStats,
     history,
     // Only meaningful for today: a past day's outage is history, not a live alarm.
-    vision: isToday ? visionHealthFrom(daySnapshots, now) : { status: "ok" as const, failing: 0, since: null }
+    vision: isToday ? visionHealthFrom(daySnapshots, now) : { status: "ok" as const, failing: 0, since: null },
+    clockInDue: clockInDues.get(viewDay) ?? clockInDue(viewDay),
   };
 }

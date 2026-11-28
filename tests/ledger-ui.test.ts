@@ -1,39 +1,49 @@
 import { expect, test } from "bun:test";
+import { clampDailyCount, readManualCounts } from "@/lib/ledger-fields";
 import {
   ledgerChartDayTick,
   ledgerDayAriaLabel,
   progressState,
-  clampReachouts,
+  sendLines,
 } from "@/lib/ledger-ui";
 import type { LedgerDay } from "@/lib/ledger";
 
 const sampleDay: LedgerDay = {
-  day: "2026-06-28",
+  ...readManualCounts({ reachouts: 30, emailsSent: 4, connectionRequests: 2 }),
+  day: "2026-06-26",
   index: 1,
-  label: "Jun 28",
-  dayOfMonth: 28,
-  weekdayLabel: "Sun",
+  label: "Jun 26",
+  dayOfMonth: 26,
+  weekdayLabel: "Fri",
   monthKey: "2026-06",
   monthLabel: "Jun",
   inRange: true,
   state: "today",
-  reachouts: 36,
   hours: 10.5,
+  creditedHours: 10.5,
   featureDone: true,
-  replies: 0,
-  meetings: 0,
   commits: 0,
   merges: 0,
-  targets: { reachouts: 250 / 7, hours: 70 / 7 },
+  targets: { outreach: { kind: "touches", touches: 36 }, hours: 10 },
+  catchUp: null,
+  due: null,
+  sends: {
+    outreach: { required: 36, done: 36 },
+    firstTouches: { required: 0, done: 0 },
+    secondTouches: { required: 0, done: 0 },
+    replies: { required: 0, done: 0 },
+  },
   dailyValue: 100,
+  scoreParts: { goals: 70, hours: 30 },
   active: true,
+  clockIn: null,
 };
 
-test("clampReachouts rounds and clamps to the accepted API range", () => {
-  expect(clampReachouts(12.4)).toBe(12);
-  expect(clampReachouts(-3)).toBe(0);
-  expect(clampReachouts(2048)).toBe(1000);
-  expect(clampReachouts(Number.NaN)).toBe(0);
+test("clampDailyCount rounds and clamps to the accepted API range", () => {
+  expect(clampDailyCount(12.4)).toBe(12);
+  expect(clampDailyCount(-3)).toBe(0);
+  expect(clampDailyCount(2048)).toBe(1000);
+  expect(clampDailyCount(Number.NaN)).toBe(0);
 });
 
 test("progressState keeps weekly and daily labels aligned", () => {
@@ -54,10 +64,59 @@ test("daily trend keeps duplicate day numbers on unique full-date coordinates", 
 
 test("ledgerDayAriaLabel exposes the raw day facts for assistive tech", () => {
   expect(ledgerDayAriaLabel(sampleDay)).toBe(
-    "Sun Jun 28: 100 activity points, 36 reachouts, 10.5 hours",
+    "Fri Jun 26: 100 activity points, 36 touches, 10.5 hours",
   );
   expect(ledgerDayAriaLabel({ ...sampleDay, state: "future" })).toBe(
-    "Sun Jun 28, future day",
+    "Fri Jun 26, future day",
   );
-  expect(ledgerDayAriaLabel({ ...sampleDay, featureDone: false })).toBe(ledgerDayAriaLabel(sampleDay));
+  expect(ledgerDayAriaLabel({ ...sampleDay, featureDone: false })).toBe(
+    ledgerDayAriaLabel(sampleDay),
+  );
+  expect(
+    ledgerDayAriaLabel({
+      ...sampleDay,
+      weekdayLabel: "Sat",
+      label: "Jun 27",
+      targets: null,
+      dailyValue: null,
+      scoreParts: null,
+      sends: null,
+      hours: 2,
+      creditedHours: 2,
+    }),
+  ).toBe("Sat Jun 27: weekend, 2.0 hours, 36 touches");
+});
+
+test("the score names sends the owner's way: outreach by its unit, then 1st and 2nd touches", () => {
+  const sends = {
+    outreach: { required: 63, done: 50 },
+    firstTouches: { required: 60, done: 25 },
+    secondTouches: { required: 1, done: 0 },
+    replies: { required: 2, done: 1 },
+  };
+  expect(
+    sendLines(sends, {
+      kind: "channels",
+      emails: 13,
+      connectionRequests: 50,
+    }).map(
+      ({ label, progress }) =>
+        `${label} ${progress.done} of ${progress.required}`,
+    ),
+  ).toEqual([
+    "Emails + requests 50 of 63",
+    "1st touches 25 of 60",
+    "2nd touches 0 of 1",
+    "Replies 1 of 2",
+  ]);
+  expect(
+    sendLines(sends, { kind: "channels", emails: 0, connectionRequests: 50 })[0]
+      .label,
+  ).toBe("Requests");
+  // Before the channel split only combined touches were tracked.
+  expect(
+    sendLines(sends, { kind: "touches", touches: 63 }).map(
+      ({ label }) => label,
+    ),
+  ).toEqual(["Touches"]);
 });

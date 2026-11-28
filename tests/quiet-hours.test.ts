@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
 import { isQuietHour, isQuietNow } from "@/lib/time";
 
-test("isQuietHour spans 1am–7am and resumes at 8am", () => {
-  expect(isQuietHour(0)).toBe(false); // 12am still shown (working-day edge)
-  expect(isQuietHour(1)).toBe(true); // 1am block removed
-  expect(isQuietHour(7)).toBe(true); // 7am block removed
-  expect(isQuietHour(8)).toBe(false); // capture resumes at 8am (working-day edge)
-  expect(isQuietHour(23)).toBe(false);
+test("isQuietHour spans midnight–5am and resumes at 6am", () => {
+  expect(isQuietHour(23)).toBe(false); // 11pm still counts (working day runs to midnight)
+  expect(isQuietHour(0)).toBe(true); // midnight closes the day
+  expect(isQuietHour(5)).toBe(true); // 5am block removed
+  expect(isQuietHour(6)).toBe(false); // capture resumes at 6am (working-day edge)
 });
 
 test("isQuietNow evaluates the hour in the given time zone", () => {

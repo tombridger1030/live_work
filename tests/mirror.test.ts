@@ -81,8 +81,10 @@ test("mirror ledger overrides rebuild derived scores without mutating the snapsh
     weeks: {},
   });
 
-  expect(updated.days.find((day) => day.day === entry.day)?.dailyValue).toBe(87);
-  expect(updated.weeks[0]?.reachouts).toBe(250);
+  // Tuesday: every send done (250 against a 50 bar) = 70; 7 of 12.8 hours (70 h
+  // over the 5.5 days left through Sunday after an empty Monday) = 16 of 30.
+  expect(updated.days.find((day) => day.day === entry.day)?.dailyValue).toBe(86);
+  expect(updated.weeks[0]?.touches).toBe(250);
   expect(updated.days.find((day) => day.day === entry.day)?.featureDone).toBe(true);
   expect(updated.weeks[0]?.commits).toBe(2);
   expect(base.days.find((day) => day.day === entry.day)?.reachouts).toBe(1);
@@ -106,8 +108,24 @@ test("a mirror weekly goal applies forward until a later mirror goal", () => {
     },
   });
 
-  expect(updated.weeks[0]?.reachoutsTarget).toBe(500);
-  expect(updated.weeks[1]?.reachoutsTarget).toBe(500);
+  expect(updated.weeks[0]?.goal.outreach).toEqual({ kind: "touches", touches: 500 });
+  expect(updated.weeks[1]?.goal.outreach).toEqual({ kind: "touches", touches: 500 });
+});
+
+test("a mirror channel goal and per-channel counts rebuild channel bars", () => {
+  const days = dayRange("2026-10-05", "2026-10-11");
+  const base = assembleLedger(days, new Map(), new Map(), "2026-10-06", "2026-10-05");
+
+  const updated = applyLedgerOverrides(base, {
+    days: { "2026-10-05": { emailsSent: 40, connectionRequests: 5 } },
+    weeks: { "2026-10-05": { reachouts: 150, hours: 55, emails: 100, connectionRequests: 50 } },
+  });
+
+  expect(updated.days[0].targets?.outreach).toEqual({ kind: "channels", emails: 20, connectionRequests: 10 });
+  // Tuesday per channel: emails (100 - 40) / 4 = 15, under the plan of 20;
+  // requests asks the plan of 10, since (50 - 5) / 5.5 is less and the weekend takes the rest.
+  expect(updated.days[1].targets?.outreach).toEqual({ kind: "channels", emails: 15, connectionRequests: 10 });
+  expect(updated.weeks[0].counts.emailsSent).toBe(40);
 });
 
 test("mirror dashboard corrections rebuild the visible hour and critical total", () => {

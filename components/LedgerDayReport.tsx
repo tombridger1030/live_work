@@ -4,240 +4,597 @@ import { NumberField } from "@heroui/react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { Num } from "@/components/Num";
+import { LedgerOwnerAccess } from "@/components/LedgerOwnerAccess";
+import { HoursPaceReadout } from "@/components/HoursPaceReadout";
+import type { HoursPaceContext } from "@/lib/hours-pace";
 import { appSpring, motionTransition } from "@/components/MotionPrimitives";
-import type { LedgerDay } from "@/lib/ledger";
-import { progressState, statusTone } from "@/lib/ledger-ui";
+import { MAX_DAILY_COUNT, type ManualCountField } from "@/lib/ledger-fields";
+import {
+  AWAY_HOURS_CREDIT,
+  EMAIL_BONUS_MAX_POINTS,
+  type DailyTargets,
+  type LedgerDay,
+  type WeekendPlanDay,
+} from "@/lib/ledger";
+import {
+  progressState,
+  statusTone,
+  TARGET_LABELS,
+  TOUCH_LABELS,
+  type ProgressState,
+} from "@/lib/ledger-ui";
+import { outreachTally } from "@/lib/outreach-pace";
 import { cn } from "@/lib/utils";
 
 export type SaveState = "idle" | "saving" | "error";
 
 export type LedgerDayReportProps = {
+  sessionRequired: boolean;
+  onAuthenticate: (secret: string) => Promise<void>;
+  /** The selected day with unsaved drafts already applied and re-scored. */
   day: LedgerDay;
-  reachouts: number;
-  onReachoutsChange: (value: number) => void;
-  onReachoutsRetry: () => void;
-  reachoutsState: SaveState;
-  replies: number;
-  onRepliesChange: (value: number) => void;
-  onRepliesRetry: () => void;
-  repliesState: SaveState;
-  meetings: number;
-  onMeetingsChange: (value: number) => void;
-  onMeetingsRetry: () => void;
-  meetingsState: SaveState;
-  dailyReachoutTarget: number;
-  dailyHoursTarget: number;
+  hoursPaceContext?: HoursPaceContext;
+  /**
+   * Bonus points the day's week has from emails so far, or null when that
+   * week's goal counts emails (weeks saved before Oct 13, 2026).
+   */
+  emailBonus: number | null;
+  saveStateOf: (field: ManualCountField) => SaveState;
+  onCountChange: (field: ManualCountField, value: number) => void;
+  onCountRetry: (field: ManualCountField) => void;
 };
 
 const QUICK_ADJUSTMENTS = [5, 10, 25] as const;
 
-function saveMessage(state: SaveState, idleText: string): string {
-  if (state === "saving") {
-    return "Saving…";
-  }
-  if (state === "error") {
-    return "Could not save.";
-  }
-  return idleText;
-}
+// Away time is stored in minutes and entered in half hours, up to the whole
+// hours the stored count allows.
+const AWAY_STEP_HOURS = 0.5;
+const AWAY_MAX_HOURS = Math.floor(MAX_DAILY_COUNT / 60);
 
-// A targetless count input (replies, meetings booked): number, stepper, and the
-// same debounced-save/inline-retry affordance as reachouts, minus the daily
-// target/progress bar those metrics don't have (they're judged by weekly rate).
-function CountField({
-  label,
-  ariaLabel,
+// Counts outside the owner's four targets (2026-11-14). The day report no
+// longer asks for them, but a day that has one still shows and edits it.
+const OTHER_COUNT_LABELS = {
+  emailFollowUps: "Email follow-ups",
+  emailReplies: "Email replies received",
+  emailRepliesAnswered: "Email replies answered",
+  emailMeetings: "Email meetings booked",
+  linkedinFollowUps: `LinkedIn ${TOUCH_LABELS.secondTouches}`,
+  linkedinReplies: "LinkedIn replies received",
+  linkedinRepliesAnswered: "LinkedIn replies answered",
+  linkedinMeetings: "LinkedIn meetings booked",
+  reachouts: "Touches",
+  replies: "Replies",
+  meetings: "Meetings",
+  followUpsSent: "Follow-ups",
+} as const satisfies Partial<Record<ManualCountField, string>>;
+
+const OTHER_COUNT_FIELDS = Object.keys(
+  OTHER_COUNT_LABELS,
+) as (keyof typeof OTHER_COUNT_LABELS)[];
+
+function Bar({
   value,
-  onChange,
-  onRetry,
-  saveState
+  target,
+  gradient,
 }: {
-  label: string;
-  ariaLabel: string;
   value: number;
-  onChange: (value: number) => void;
-  onRetry: () => void;
-  saveState: SaveState;
+  target: number;
+  gradient: string;
 }) {
+  const reduceMotion = useReducedMotion() ?? false;
+  const width =
+    target > 0 ? `${Math.min(100, (value / target) * 100)}%` : "100%";
   return (
-    <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">
-      <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">{label}</p>
-      <div className="mt-2 flex items-end justify-between gap-3">
-        <Num className="text-3xl font-semibold leading-none text-zinc-50">{String(value)}</Num>
-        <NumberField.Root
-          aria-label={ariaLabel}
-          value={value}
-          minValue={0}
-          maxValue={1000}
-          step={1}
-          formatOptions={{ useGrouping: false }}
-          onChange={(next) => onChange(Number.isNaN(next) ? 0 : next)}
-        >
-          <NumberField.Group className="flex h-10 items-center rounded-full border border-white/[0.08] bg-black/20 px-1">
-            <NumberField.DecrementButton
-              aria-label={`Decrease ${ariaLabel}`}
-              className="inline-flex size-10 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-100 active:scale-[0.96]"
-            >
-              <Minus className="size-4" />
-            </NumberField.DecrementButton>
-            <NumberField.Input className="h-10 w-12 bg-transparent text-center text-base font-semibold text-zinc-50 outline-none" />
-            <NumberField.IncrementButton
-              aria-label={`Increase ${ariaLabel}`}
-              className="inline-flex size-10 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-100 active:scale-[0.96]"
-            >
-              <Plus className="size-4" />
-            </NumberField.IncrementButton>
-          </NumberField.Group>
-        </NumberField.Root>
-      </div>
-      <div className="mt-2 flex min-h-4 items-center gap-2 text-[11px] text-zinc-500" aria-live="polite">
-        <span>{saveMessage(saveState, "")}</span>
-        {saveState === "error" ? (
-          <button type="button" onClick={onRetry} className="inline-flex min-h-10 items-center gap-1 px-2 text-zinc-200 transition-colors hover:text-white active:scale-[0.96]">
-            <RotateCcw className="size-3" />
-            Retry
-          </button>
-        ) : null}
-      </div>
-    </section>
+    <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
+      <motion.div
+        animate={{ width }}
+        initial={reduceMotion ? false : { width: 0 }}
+        transition={motionTransition(reduceMotion, appSpring)}
+        className={cn("h-full rounded-full", gradient)}
+      />
+    </div>
   );
 }
 
-// One day's report surface: debounced logging, optimistic status, and inline retry
-// states instead of silent failure.
-export function LedgerDayReport({
-  day,
-  reachouts,
-  onReachoutsChange,
-  onReachoutsRetry,
-  reachoutsState,
-  replies,
-  onRepliesChange,
-  onRepliesRetry,
-  repliesState,
-  meetings,
-  onMeetingsChange,
-  onMeetingsRetry,
-  meetingsState,
-  dailyReachoutTarget,
-  dailyHoursTarget
-}: LedgerDayReportProps) {
-  const reduceMotion = useReducedMotion() ?? false;
-  const reachoutWidth = `${Math.min(100, (reachouts / dailyReachoutTarget) * 100)}%`;
-  const hoursWidth = `${Math.min(100, (day.hours / dailyHoursTarget) * 100)}%`;
-  const reachoutState = progressState(reachouts, dailyReachoutTarget);
-  const hoursState = progressState(day.hours, dailyHoursTarget);
+const OUTREACH_GRADIENT =
+  "bg-[linear-gradient(90deg,rgba(94,234,212,0.7),rgba(59,130,246,0.95))]";
+const HOURS_GRADIENT =
+  "bg-[linear-gradient(90deg,rgba(99,102,241,0.7),rgba(56,189,248,0.95))]";
 
+type RowProps = {
+  field: ManualCountField;
+  label: string;
+  value: number;
+  /** One quiet line under the label: a goal, a due count, or nothing. */
+  detail?: string;
+  detailState?: ProgressState;
+  /** Renders a progress bar and quick-add buttons for the day's high-volume inputs. */
+  goal?: number;
+  quickAdd?: boolean;
+  /** The count is stored in minutes but entered in half hours. */
+  inHours?: boolean;
+} & Pick<
+  LedgerDayReportProps,
+  "saveStateOf" | "onCountChange" | "onCountRetry"
+>;
+
+// One loggable count: label and its context on the left, the stepper on the
+// right. Saving and retry live on the row so a failure points at its field.
+function CountRow({
+  field,
+  label,
+  value,
+  detail,
+  detailState,
+  goal,
+  quickAdd,
+  inHours,
+  saveStateOf,
+  onCountChange,
+  onCountRetry,
+}: RowProps) {
+  const saveState = saveStateOf(field);
+  const shown = inHours ? value / 60 : value;
   return (
-    <div className="space-y-3">
-      <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">
-        <div className="flex items-center justify-between">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">Reachouts</p>
-          <span className={cn("text-xs font-medium capitalize", statusTone(reachoutState))}>{reachoutState}</span>
-        </div>
-        <div className="mt-2 flex items-end justify-between gap-3">
-          <div className="flex items-end gap-2">
-            <Num className="text-3xl font-semibold leading-none text-zinc-50">{String(reachouts)}</Num>
-            <span className="pb-0.5 text-sm text-zinc-500">/ {Math.round(dailyReachoutTarget)}</span>
-          </div>
-          <NumberField.Root
-            aria-label="Daily reachouts"
-            value={reachouts}
-            minValue={0}
-            maxValue={1000}
-            step={1}
-            formatOptions={{ useGrouping: false }}
-            onChange={(value) => onReachoutsChange(Number.isNaN(value) ? 0 : value)}
+    <div className="py-3 first:pt-1 last:pb-1">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm text-zinc-100">{label}</p>
+          <p
+            className={cn(
+              "mt-0.5 text-[11px]",
+              detailState ? statusTone(detailState) : "text-zinc-500",
+            )}
+            aria-live="polite"
           >
-            <NumberField.Group className="flex h-10 items-center rounded-full border border-white/[0.08] bg-black/20 px-1">
+            {saveState === "saving"
+              ? "Saving…"
+              : saveState === "error"
+                ? "Could not save."
+                : (detail ?? " ")}
+          </p>
+        </div>
+        <div className="flex items-center gap-1">
+          {saveState === "error" ? (
+            <button
+              type="button"
+              onClick={() => onCountRetry(field)}
+              className="inline-flex min-h-10 items-center gap-1 px-2 text-[11px] text-zinc-200 transition-colors hover:text-white active:scale-[0.96]"
+            >
+              <RotateCcw className="size-3" />
+              Retry
+            </button>
+          ) : null}
+          <NumberField.Root
+            aria-label={`${label} on this day${inHours ? ", in hours" : ""}`}
+            value={shown}
+            minValue={0}
+            maxValue={inHours ? AWAY_MAX_HOURS : MAX_DAILY_COUNT}
+            step={inHours ? AWAY_STEP_HOURS : 1}
+            formatOptions={
+              inHours
+                ? { useGrouping: false, maximumFractionDigits: 1 }
+                : { useGrouping: false }
+            }
+            onChange={(next) => {
+              const entered = Number.isNaN(next) ? 0 : next;
+              onCountChange(
+                field,
+                // Snap to the half-hour grid so stored minutes and the shown
+                // hours never drift apart.
+                inHours
+                  ? Math.round(entered / AWAY_STEP_HOURS) * AWAY_STEP_HOURS * 60
+                  : entered,
+              );
+            }}
+          >
+            <NumberField.Group className="flex h-10 items-center rounded-xl border border-white/[0.08] bg-black/20 px-0.5">
               <NumberField.DecrementButton
-                aria-label="Decrease reachouts"
-                className="inline-flex size-10 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-100 active:scale-[0.96]"
+                aria-label={`Decrease ${label.toLowerCase()}`}
+                className="inline-flex size-9 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-100 active:scale-[0.96]"
               >
                 <Minus className="size-4" />
               </NumberField.DecrementButton>
-              <NumberField.Input className="h-10 w-12 bg-transparent text-center text-base font-semibold text-zinc-50 outline-none" />
+              <NumberField.Input className="h-9 w-14 bg-transparent text-center text-base font-semibold tabular-nums text-zinc-50 outline-none" />
               <NumberField.IncrementButton
-                aria-label="Increase reachouts"
-                className="inline-flex size-10 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-100 active:scale-[0.96]"
+                aria-label={`Increase ${label.toLowerCase()}`}
+                className="inline-flex size-9 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-100 active:scale-[0.96]"
               >
                 <Plus className="size-4" />
               </NumberField.IncrementButton>
             </NumberField.Group>
           </NumberField.Root>
         </div>
-        <div className="mt-3 flex gap-1.5">
+      </div>
+      {goal !== undefined ? (
+        <div className="mt-2.5">
+          <Bar value={value} target={goal} gradient={OUTREACH_GRADIENT} />
+        </div>
+      ) : null}
+      {quickAdd ? (
+        <div className="mt-2.5 flex gap-1.5">
           {QUICK_ADJUSTMENTS.map((step) => (
             <button
               key={step}
               type="button"
-              onClick={() => onReachoutsChange(reachouts + step)}
-              className="inline-flex h-10 flex-1 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.03] text-xs font-medium text-zinc-300 transition-colors hover:border-white/[0.14] hover:text-zinc-100 active:scale-[0.96]"
+              onClick={() => onCountChange(field, value + step)}
+              aria-label={`Add ${step} to ${label.toLowerCase()}`}
+              className="inline-flex h-9 flex-1 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-xs font-medium text-zinc-300 transition-colors hover:border-white/[0.14] hover:text-zinc-100 active:scale-[0.96]"
             >
               +{step}
             </button>
           ))}
         </div>
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
-          <motion.div
-            animate={{ width: reachoutWidth }}
-            initial={reduceMotion ? false : { width: 0 }}
-            transition={motionTransition(reduceMotion, appSpring)}
-            className="h-full rounded-full bg-[linear-gradient(90deg,rgba(94,234,212,0.7),rgba(59,130,246,0.95))]"
-          />
-        </div>
-        <div className="mt-2 flex min-h-4 items-center gap-2 text-[11px] text-zinc-500" aria-live="polite">
-          <span>{saveMessage(reachoutsState, `Target ${Math.round(dailyReachoutTarget)}`)}</span>
-          {reachoutsState === "error" ? (
-            <button type="button" onClick={onReachoutsRetry} className="inline-flex min-h-10 items-center gap-1 px-2 text-zinc-200 transition-colors hover:text-white active:scale-[0.96]">
-              <RotateCcw className="size-3" />
-              Retry
-            </button>
-          ) : null}
-        </div>
-      </section>
+      ) : null}
+    </div>
+  );
+}
 
-      <CountField
-        label="Replies"
-        ariaLabel="daily replies"
-        value={replies}
-        onChange={onRepliesChange}
-        onRetry={onRepliesRetry}
-        saveState={repliesState}
-      />
+function Card({
+  title,
+  aside,
+  children,
+}: {
+  title: string;
+  aside?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 pb-1 pt-3.5">
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+          {title}
+        </h3>
+        {aside ? (
+          <span className="text-[11px] text-zinc-500">{aside}</span>
+        ) : null}
+      </div>
+      <div className="mt-1 divide-y divide-white/[0.05]">{children}</div>
+    </section>
+  );
+}
 
-      <CountField
-        label="Meetings booked"
-        ariaLabel="daily meetings booked"
-        value={meetings}
-        onChange={onMeetingsChange}
-        onRetry={onMeetingsRetry}
-        saveState={meetingsState}
-      />
+function goalDetail(
+  value: number,
+  goal: number,
+  catchingUp: boolean,
+): { detail: string; detailState: ProgressState } {
+  const state = progressState(value, goal);
+  if (goal <= 0)
+    return {
+      detail: catchingUp
+        ? "On pace. Nothing to catch up."
+        : "Ahead of pace. Nothing required today.",
+      detailState: "done",
+    };
+  return {
+    detail: `${value} of ${goal} ${catchingUp ? "to catch up" : "today"} · ${state}`,
+    detailState: state,
+  };
+}
 
-      <p className="px-1 text-[11px] text-zinc-500" aria-label="Cortal build activity today">
-        Cortal today: <span className="text-zinc-300">{day.commits}</span> commits · <span className="text-zinc-300">{day.merges}</span> merges
+// What a day's bars ask for, in words, one part per number: "58 requests",
+// "5 emails", "13.6 h". Zero parts drop out.
+function barParts(bars: DailyTargets): string[] {
+  const outreach: [number, string][] =
+    bars.outreach.kind === "touches"
+      ? [[bars.outreach.touches, "touches"]]
+      : [
+          [bars.outreach.connectionRequests, "requests"],
+          [bars.outreach.emails, "emails"],
+          ...(bars.outreach.kind === "targets"
+            ? [[bars.outreach.warmReachouts, "warm reach-outs"] as [number, string]]
+            : []),
+        ];
+  return [
+    ...outreach.flatMap(([count, unit]) => (count > 0 ? [`${count} ${unit}`] : [])),
+    ...(bars.hours > 0 ? [`${bars.hours.toFixed(1)} h`] : []),
+  ];
+}
+
+// The weekend note: what is left of the week's goals, as this day's share.
+function catchUpNote(bars: DailyTargets): string {
+  const left = barParts(bars);
+  if (left.length === 0) {
+    return "Weekend: on pace, nothing to catch up. Anything you log counts toward the week as extra work.";
+  }
+  return `Weekend catch-up today: ${left.join(" and ")}. Not scored; it counts toward the week.`;
+}
+
+// Today's look ahead: what the rest of the weekend asks if today's bars are
+// hit. Null when the weekend has nothing to catch up.
+function weekendPlanNote(plan: WeekendPlanDay[]): string | null {
+  const days = plan
+    .map((planned) => ({ label: planned.weekdayLabel, parts: barParts(planned.bars) }))
+    .filter((planned) => planned.parts.length > 0);
+  if (days.length === 0) {
+    return null;
+  }
+  return `Weekend plan if you hit today's numbers: ${days
+    .map((planned) => `${planned.label} ${planned.parts.join(", ")}`)
+    .join(" · ")}.`;
+}
+
+// Follow-ups owed to accepts from before this day (`dueToday`), so each
+// accept gets the rest of its own day plus the next.
+function followUpDetail(
+  value: number,
+  due: number | undefined,
+): { detail?: string; detailState?: ProgressState } {
+  if (due === undefined) return {};
+  if (due === 0) return { detail: "Every accept followed up" };
+  return {
+    detail: `${Math.min(value, due)} of ${due} owed · accepts from earlier days`,
+    detailState: progressState(value, due),
+  };
+}
+
+// Where the day's hours come from: the desk (captures) and, when logged,
+// away time at its discount.
+function hoursSource(day: LedgerDay): string {
+  const desk = `${day.hours.toFixed(1)} h at desk`;
+  if (day.awayMinutes === 0) {
+    return `${desk} · auto from Tally`;
+  }
+  const away = (day.awayMinutes / 60).toFixed(1);
+  const counted = (day.creditedHours - day.hours).toFixed(1);
+  return `${desk} + ${away} h away (counts ${counted} h)`;
+}
+
+/**
+ * One day's log: the owner's four outreach targets (plus the accepts that set
+ * what follow-ups are owed), then any other count the day has. Bars and due
+ * counts come from the day's own targets; nothing here computes a goal.
+ */
+export function LedgerDayReport({
+  sessionRequired,
+  onAuthenticate,
+  day,
+  hoursPaceContext,
+  emailBonus,
+  saveStateOf,
+  onCountChange,
+  onCountRetry,
+}: LedgerDayReportProps) {
+  const rowProps = { saveStateOf, onCountChange, onCountRetry };
+  // A weekday is scored against its bars; a weekend shows the same kind of
+  // bars as what is left to catch up, never scored.
+  const bars = day.targets ?? day.catchUp;
+  const catchingUp = day.targets === null;
+  const bar = bars?.outreach ?? null;
+  const hoursTarget = bars?.hours ?? null;
+  const expectedHours = day.hoursPace?.expectedHours ?? null;
+  const outreachBars = bar?.kind === "touches" ? null : bar;
+  const targetBars = bar?.kind === "targets" ? bar : null;
+  const touchesBar = bar?.kind === "touches" ? bar : null;
+  const planNote = day.weekendPlan ? weekendPlanNote(day.weekendPlan) : null;
+  // A weekend already past its hours goal has nothing to show a bar against.
+  const hoursCaughtUp = catchingUp && hoursTarget !== null && hoursTarget <= 0;
+  const touchesToday = outreachTally(day).touches;
+  const otherFields = OTHER_COUNT_FIELDS.filter((field) => day[field] > 0);
+  const hoursState =
+    hoursTarget === null
+      ? null
+      : (day.hoursPace?.state ?? progressState(day.creditedHours, hoursTarget));
+
+  return (
+    <div className="space-y-3">
+      {sessionRequired ? (
+        <LedgerOwnerAccess onAuthenticate={onAuthenticate} />
+      ) : null}
+      {catchingUp && bars ? (
+        <p className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs leading-5 text-zinc-400">
+          {catchUpNote(bars)}
+        </p>
+      ) : null}
+      {planNote ? (
+        <p className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs leading-5 text-zinc-400">
+          {planNote}
+        </p>
+      ) : null}
+
+      {touchesBar ? (
+        <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+              {catchingUp ? "Touches to catch up" : "Touches today"}
+            </p>
+            <span
+              className={cn(
+                "text-xs font-medium capitalize",
+                statusTone(progressState(touchesToday, touchesBar.touches)),
+              )}
+            >
+              {touchesBar.touches <= 0
+                ? "ahead"
+                : progressState(touchesToday, touchesBar.touches)}
+            </span>
+          </div>
+          <div className="mt-2 flex items-end gap-2">
+            <Num className="text-3xl font-semibold leading-none text-zinc-50">
+              {String(touchesToday)}
+            </Num>
+            <span className="pb-0.5 text-sm text-zinc-500">
+              / {touchesBar.touches}
+            </span>
+          </div>
+          <div className="mt-3">
+            <Bar
+              value={touchesToday}
+              target={touchesBar.touches}
+              gradient={OUTREACH_GRADIENT}
+            />
+          </div>
+          <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+            Emails and connection requests below both count toward it.
+          </p>
+        </section>
+      ) : null}
+
+      <Card title="Outreach">
+        <CountRow
+          field="emailsSent"
+          label={TARGET_LABELS.emails}
+          value={day.emailsSent}
+          {...(emailBonus !== null
+            ? {
+                detail: `Bonus · +${emailBonus} of ${EMAIL_BONUS_MAX_POINTS} on the week`,
+              }
+            : outreachBars
+              ? {
+                  quickAdd: true,
+                  goal: outreachBars.emails,
+                  ...goalDetail(day.emailsSent, outreachBars.emails, catchingUp),
+                }
+              : { quickAdd: true })}
+          {...rowProps}
+        />
+        <CountRow
+          field="connectionRequests"
+          label={TARGET_LABELS.connectionRequests}
+          value={day.connectionRequests}
+          quickAdd
+          {...(outreachBars
+            ? {
+                goal: outreachBars.connectionRequests,
+                ...goalDetail(
+                  day.connectionRequests,
+                  outreachBars.connectionRequests,
+                  catchingUp,
+                ),
+              }
+            : {})}
+          {...rowProps}
+        />
+        <CountRow
+          field="connections"
+          label="LinkedIn accepts"
+          value={day.connections}
+          detail="Follow up within 24 hours"
+          {...rowProps}
+        />
+        <CountRow
+          field="linkedinMessages"
+          label={TARGET_LABELS.acceptFollowUps}
+          value={day.linkedinMessages}
+          {...followUpDetail(day.linkedinMessages, day.due?.linkedinMessages)}
+          {...rowProps}
+        />
+        <CountRow
+          field="warmReachouts"
+          label={TARGET_LABELS.warmReachouts}
+          value={day.warmReachouts}
+          quickAdd
+          {...(targetBars
+            ? {
+                goal: targetBars.warmReachouts,
+                ...goalDetail(
+                  day.warmReachouts,
+                  targetBars.warmReachouts,
+                  catchingUp,
+                ),
+              }
+            : {})}
+          {...rowProps}
+        />
+      </Card>
+
+      {otherFields.length > 0 ? (
+        <Card title="Other counts" aside="Kept as history">
+          {otherFields.map((field) => (
+            <CountRow
+              key={field}
+              field={field}
+              label={OTHER_COUNT_LABELS[field]}
+              value={day[field]}
+              {...rowProps}
+            />
+          ))}
+        </Card>
+      ) : null}
+
+      <p
+        className="px-1 text-[11px] text-zinc-500"
+        aria-label="Cortal build activity today"
+      >
+        Cortal today: <span className="text-zinc-300">{day.commits}</span>{" "}
+        commits · <span className="text-zinc-300">{day.merges}</span> merges
       </p>
 
       <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">
         <div className="flex items-center justify-between">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">Hours</p>
-          <span className={cn("text-xs font-medium capitalize", statusTone(hoursState))}>{hoursState}</span>
+          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+            Hours
+          </p>
+          {hoursState ? (
+            <span
+              className={cn(
+                "text-xs font-medium capitalize",
+                day.hoursPace
+                  ? hoursState === "behind"
+                    ? "text-rose-300"
+                    : ["done", "ahead", "on pace"].includes(hoursState)
+                      ? "text-emerald-300"
+                      : "text-zinc-500"
+                  : statusTone(hoursState as ProgressState),
+              )}
+            >
+              {hoursState}
+            </span>
+          ) : (
+            <span className="text-xs text-zinc-500">Extra</span>
+          )}
         </div>
         <div className="mt-2 flex items-end gap-2">
-          <Num className="text-2xl font-semibold leading-none text-zinc-50">{day.hours.toFixed(1)}</Num>
-          <span className="pb-0.5 text-sm text-zinc-500">/ {dailyHoursTarget.toFixed(1)} · auto from Tally</span>
+          <Num className="text-2xl font-semibold leading-none text-zinc-50">
+            {day.creditedHours.toFixed(1)}
+          </Num>
+          <span className="pb-0.5 text-sm text-zinc-500">
+            {hoursTarget === null
+              ? "no goal"
+              : hoursCaughtUp
+                ? "nothing to catch up"
+                : `/ ${hoursTarget.toFixed(1)}${catchingUp ? " to catch up" : ""}`}
+          </span>
         </div>
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
-          <motion.div
-            animate={{ width: hoursWidth }}
-            initial={reduceMotion ? false : { width: 0 }}
-            transition={motionTransition(reduceMotion, appSpring)}
-            className="h-full rounded-full bg-[linear-gradient(90deg,rgba(99,102,241,0.7),rgba(56,189,248,0.95))]"
+        <p className="mt-1 text-[11px] tabular-nums text-zinc-500">
+          {hoursSource(day)}
+        </p>
+        {hoursTarget !== null && !hoursCaughtUp ? (
+          <div className="relative mt-3">
+            <Bar
+              value={day.creditedHours}
+              target={hoursTarget}
+              gradient={HOURS_GRADIENT}
+            />
+            {expectedHours !== null && hoursTarget > 0 ? (
+              <span
+                className="absolute -top-1 h-3.5 w-px bg-zinc-200/70"
+                style={{
+                  left: `${Math.min(100, (expectedHours / hoursTarget) * 100)}%`,
+                }}
+                title={`${expectedHours.toFixed(1)} h expected now`}
+                aria-hidden="true"
+              />
+            ) : null}
+          </div>
+        ) : null}
+        {day.hoursPace && hoursPaceContext ? (
+          <div className="mt-3">
+            <HoursPaceReadout pace={day.hoursPace} context={hoursPaceContext} />
+          </div>
+        ) : null}
+        <div className="mt-3 border-t border-white/[0.05] pt-1">
+          <CountRow
+            field="awayMinutes"
+            label="Away from desk"
+            value={day.awayMinutes}
+            detail={`Hours the camera can't see · count at ${AWAY_HOURS_CREDIT * 100}%`}
+            inHours
+            {...rowProps}
           />
         </div>
       </section>
-
     </div>
   );
 }

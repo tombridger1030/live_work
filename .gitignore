@@ -19,3 +19,6 @@ tasks/
 
 # Playwright MCP working directory (screenshots, snapshots)
 .playwright-mcp/
+
+# Local security reports
+.gstack/

@@ -20,7 +20,8 @@ export function isBearerAuthorized(request: Request, secret: string | null): boo
 }
 
 export const OWNER_SESSION_COOKIE = "work_live_owner";
-export const OWNER_SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
+export const OWNER_SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
+const SIGN_IN_CODE_MAX_AGE_SECONDS = 60;
 
 export function isOwnerSecret(value: string | null, secret: string | null): boolean {
   if (!value || !secret) {
@@ -70,6 +71,19 @@ export function isOwnerSessionAuthorized(request: Request, secret: string | null
 }
 
 /**
+ * Authorizes an owner-only read. Same identities as owner mutations, without the
+ * Origin check a plain page load doesn't carry. A read this allows must have no
+ * side effects, since it can't prove the browser meant to make it.
+ */
+export function isOwnerReadAuthorized(request: Request, secret: string | null, now = Date.now()): boolean {
+  // See isOwnerMutationAuthorized: this header is only trustworthy off Vercel.
+  if (!process.env.VERCEL && request.headers.get("tailscale-user-login")?.trim()) {
+    return true;
+  }
+  return isOwnerSessionAuthorized(request, secret, now);
+}
+
+/**
  * Authorizes one browser-originated owner mutation.
  *
  * Preconditions: production Next listens only on localhost behind Tailscale
@@ -103,6 +117,35 @@ export function isOwnerMutationAuthorized(
     return true;
   }
   return isOwnerSessionAuthorized(request, secret, now);
+}
+
+/** The Set-Cookie value that signs this browser in as the owner. */
+export function ownerSessionCookie(secret: string, secure: boolean, now = Date.now()): string {
+  return `${OWNER_SESSION_COOKIE}=${createOwnerSessionToken(secret, now)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${OWNER_SESSION_MAX_AGE_SECONDS}${secure ? "; Secure" : ""}`;
+}
+
+function signInSignature(issuedAt: string, secret: string): string {
+  return createHmac("sha256", secret).update(`work-live-sign-in:${issuedAt}`).digest("hex");
+}
+
+/**
+ * A code that signs a browser in once it's opened as a link. It lasts 60 seconds,
+ * because a link can end up in browser history, and it isn't a session cookie:
+ * the signature is domain-separated, so neither can stand in for the other.
+ */
+export function createSignInCode(secret: string, now = Date.now()): string {
+  const issuedAt = String(Math.floor(now / 1000));
+  return `${issuedAt}.${signInSignature(issuedAt, secret)}`;
+}
+
+export function isSignInCodeValid(code: string | null, secret: string | null, now = Date.now()): boolean {
+  if (!code || !secret) return false;
+  const [issuedAt, signature] = code.split(".");
+  const issuedSeconds = Number(issuedAt);
+  if (!issuedAt || !signature || !Number.isInteger(issuedSeconds)) return false;
+  const age = Math.floor(now / 1000) - issuedSeconds;
+  if (age < 0 || age > SIGN_IN_CODE_MAX_AGE_SECONDS) return false;
+  return safeEqual(signature, signInSignature(issuedAt, secret));
 }
 
 export function jsonError(message: string, status: number): Response {

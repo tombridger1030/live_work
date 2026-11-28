@@ -3,7 +3,7 @@ import { get, put, BlobPreconditionFailedError } from "@vercel/blob";
 import { z } from "zod";
 import { codeSnapshotSchema, codeVelocity, type CodePulseData, type CodeSnapshot, type CodeWeekActivity } from "@/lib/code-velocity";
 import { fetchCodeSnapshot, githubDayWindow } from "@/lib/github";
-import { appTimeZone, isValidDayKey, localDayKey, weekStartForDay } from "@/lib/time";
+import { appTimeZone, isValidDayKey, localDayKey, shiftDay, weekStartForDay } from "@/lib/time";
 import type { LedgerData } from "@/lib/ledger";
 
 const dailySchema = z.object({ date: z.string().refine(isValidDayKey), commits: z.number().int().nonnegative(), merges: z.number().int().nonnegative(), lastCommitAt: z.string().datetime({ offset: true }).nullable() });
@@ -107,12 +107,6 @@ export async function readCodePulse(store = codeBlobStore(), now = Date.now(), s
   if (!isValidDayKey(selectedDay)) throw new Error("Invalid code day");
   const days = archiveDays(state.days, state.snapshot);
   return { ...result, day: days[selectedDay] ?? null, week: codeWeekActivity(days, selectedDay) };
-}
-
-function shiftDay(day: string, amount: number): string {
-  const at = new Date(`${day}T12:00:00Z`);
-  at.setUTCDate(at.getUTCDate() + amount);
-  return at.toISOString().slice(0, 10);
 }
 
 /** Returns a complete week-to-date comparison. Both periods must have an
