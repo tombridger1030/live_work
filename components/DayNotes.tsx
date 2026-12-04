@@ -102,9 +102,9 @@ export function DayNotes({ day, nowMinute, notes, blocks, onChange }: {
       }}
     >
       <div className="flex items-center gap-2 text-xs text-zinc-500">
-        <input aria-label="Note start" type="time" required value={form.start} onChange={(event) => setForm({ ...form, start: event.target.value })} className={cn(fieldClass, "font-mono tabular-nums")} />
+        <input aria-label="Note start" type="time" required value={form.start} onChange={(event) => setForm({ ...form, start: event.target.value })} className={cn(fieldClass, "min-w-0 flex-1 px-1.5 text-xs tabular-nums")} />
         to
-        <input aria-label="Note end" type="time" required value={form.end} onChange={(event) => setForm({ ...form, end: event.target.value })} className={cn(fieldClass, "font-mono tabular-nums")} />
+        <input aria-label="Note end" type="time" required value={form.end} onChange={(event) => setForm({ ...form, end: event.target.value })} className={cn(fieldClass, "min-w-0 flex-1 px-1.5 text-xs tabular-nums")} />
       </div>
       <div role="group" aria-label="Tag" className="flex flex-wrap gap-1">
         {NOTE_TAGS.map((tag) => (

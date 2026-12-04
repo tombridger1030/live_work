@@ -192,3 +192,32 @@ YouTube minutes watching and listening per kind (plus untagged). Raw URLs,
 paths, titles, channels, video IDs and search queries stay in `activity.db`; the server refuses
 any digest carrying a URL. An unreachable server is logged under `digest` and
 retried next run, and local capture carries on.
+
+## Day notes as case labels
+
+Notes written during the day (the menu bar's Note panel, ⌥⌘N, or the Notes
+list on `/plan`) that carry a tag become owner labels for the case review.
+After the digest, each run reads the last 14 days of notes from
+`GET /api/plan?notesSince=DAY` with the app token and mirrors them into
+`case_labels`, logged under `notes`:
+
+| Note tag | Case label |
+| :--- | :--- |
+| `work` | `other_work` |
+| `research` | `research` |
+| `paper` | `paper_writing` |
+| `phone` | `phone_drift` |
+| `break` | `break` |
+| `drift` | `drift` |
+
+A note can't say whether work was the bottleneck, so `work` is `other_work`.
+`phone` is `phone_drift` because phone work meant as work gets the `work` tag.
+Untagged notes, including the Done/Next "what got done?" line, are not labels.
+The mapping is `NOTE_TAG_LABELS` in `lib/activity-cases.ts`.
+
+Mirrored rows have ids `note:<note id>`, apart from the CLI's
+`<day>/<from>-<to>`, so labels made with `activity-cases.ts label` are never
+changed. A new or edited note upserts its row, with the edit time as
+`created_at` so the newer label wins a tie. A deleted or untagged note loses its
+row. Notes older than 14 days keep the row they last had. A run that can't
+reach the server, or gets a reply that doesn't parse, changes nothing.
