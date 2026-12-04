@@ -69,6 +69,10 @@ Two grants add more, both in System Settings > Privacy & Security:
 - **Accessibility** adds `windowTitle`, `focusedRole` and `browserUrl`.
 - **Input Monitoring** adds the four counts.
 
+On launch the app asks macOS for both, which is what puts it in both lists.
+If it is missing from one, press + in that list and pick
+`~/Applications/TallyActivity.app` (Command+Shift+G types the path).
+
 Grant them to `TallyActivity.app` itself. A binary started from a terminal
 inherits the terminal's grants instead, so test real permission state by
 launching the app (`open -g ~/Applications/TallyActivity.app`). Changes take
@@ -76,7 +80,8 @@ effect on the next sample, with no restart.
 
 macOS ties a grant to the app's code signature. The default ad-hoc signature
 (`codesign --sign -`) changes on every rebuild, so a rebuild can drop the
-grants. To keep them, create a self-signed code-signing certificate in Keychain
+grants. `install.sh` therefore rebuilds the app only when `TallyActivity.swift`
+changes (`FORCE_REBUILD=1` overrides). To keep grants across rebuilds too, create a self-signed code-signing certificate in Keychain
 Access and build with `TALLY_CODESIGN_IDENTITY="<certificate name>"`.
 
 ## Ingest into `activity.db`

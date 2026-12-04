@@ -320,6 +320,12 @@ if arguments.contains("--once") {
 }
 
 NSApplication.shared.setActivationPolicy(.prohibited)
+// Ask at launch so macOS lists the app under Accessibility and Input Monitoring. Both
+// are no-ops once granted; the tap starts on the next sample after Input Monitoring is.
+if !AXIsProcessTrusted() {
+  _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+}
+if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
 let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "2-second activity samples")
 startTapIfAllowed()
 collector.sample()

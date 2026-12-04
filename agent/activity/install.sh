@@ -19,20 +19,29 @@ INGEST_LABEL="com.tombridger.tally-activity-ingest"
 INGEST_PLIST="$HOME/Library/LaunchAgents/$INGEST_LABEL.plist"
 INGEST_LOG="$HOME/Library/Application Support/Tally/activity-ingest.log"
 
-mkdir -p "$APP/Contents/MacOS"
-swiftc -O -framework AppKit -framework CoreAudio "$HERE/TallyActivity.swift" -o "$APP/Contents/MacOS/TallyActivity"
-cat > "$APP/Contents/Info.plist" <<PLIST_EOF
+# Rebuild only when the source changes: every ad-hoc re-sign gives the app a new
+# identity, and macOS then silently drops its Accessibility and Input Monitoring grants.
+SOURCE_HASH="$(/usr/bin/shasum -a 256 "$HERE/TallyActivity.swift" | /usr/bin/cut -d' ' -f1)"
+STAMP="$APP/Contents/Resources/source.sha256"
+if [ "${FORCE_REBUILD:-0}" = "1" ] || [ "$(/bin/cat "$STAMP" 2>/dev/null)" != "$SOURCE_HASH" ]; then
+  mkdir -p "$APP/Contents/MacOS"
+  swiftc -O -framework AppKit -framework CoreAudio "$HERE/TallyActivity.swift" -o "$APP/Contents/MacOS/TallyActivity"
+  cat > "$APP/Contents/Info.plist" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>$LABEL</string>
-  <key>CFBundleName</key><string>TallyActivity</string>
-  <key>CFBundleExecutable</key><string>TallyActivity</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSUIElement</key><true/>
+    <key>CFBundleIdentifier</key><string>$LABEL</string>
+    <key>CFBundleName</key><string>TallyActivity</string>
+    <key>CFBundleExecutable</key><string>TallyActivity</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST_EOF
-codesign --force --sign "${TALLY_CODESIGN_IDENTITY:--}" "$APP"
+  mkdir -p "$APP/Contents/Resources"
+  echo "$SOURCE_HASH" > "$STAMP"
+  codesign --force --sign "${TALLY_CODESIGN_IDENTITY:--}" "$APP"
+  echo "Rebuilt TallyActivity.app: grant Accessibility and Input Monitoring again if macOS asks."
+fi
 mkdir -p "$INGEST_DIR"
 chmod 700 "$INGEST_DIR"
 # One file with lib/ and zod inlined, so it runs without the repo.
