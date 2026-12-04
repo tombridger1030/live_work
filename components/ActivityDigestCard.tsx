@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { DayActivityDigest, NotablePattern } from "@/lib/activity-digest";
+import { youtubeModeParts, type DayActivityDigest, type NotablePattern } from "@/lib/activity-digest";
 import { formatClock } from "@/lib/plan";
 import { cn } from "@/lib/utils";
 
@@ -39,6 +39,11 @@ function Row({ name, detail, value, muted = false }: { name: string; detail?: st
   );
 }
 
+const YOUTUBE_MODES = [
+  ["listening", "Listening"],
+  ["watching", "Watching"],
+] as const;
+
 /**
  * What the Mac saw on `day`, beside the brain dump, as plain facts: where the
  * time went, the rhythm, and the stretches at the desk away from the keyboard,
@@ -54,6 +59,13 @@ export function ActivityDigestCard({ digest }: { digest: DayActivityDigest | nul
   }
   const spans = digest.offMacAtDeskSpans;
   const { switchesPerHour, medianStretchMinutes, longestStretchMinutes } = digest.fragmentation;
+  const byKind = digest.youtube;
+  const youtube = byKind
+    ? YOUTUBE_MODES.flatMap(([mode, name]) => {
+      const parts = youtubeModeParts(byKind[mode]);
+      return parts ? [{ name, ...parts }] : [];
+    })
+    : [];
   return (
     <section aria-label="Activity on the Mac" className="space-y-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 text-sm">
       <div className="flex items-baseline justify-between gap-3">
@@ -102,6 +114,16 @@ export function ActivityDigestCard({ digest }: { digest: DayActivityDigest | nul
                 value={site.minutes > 0 ? duration(site.minutes) : `${site.visits} visits`}
                 muted={site.minutes === 0}
               />
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+
+      {youtube.length > 0 ? (
+        <Section title="YouTube, by the video's kind">
+          <ul className="space-y-0.5 text-xs">
+            {youtube.map((mode) => (
+              <Row key={mode.name} name={mode.name} detail={mode.kinds} value={duration(mode.minutes)} />
             ))}
           </ul>
         </Section>

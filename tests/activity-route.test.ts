@@ -28,6 +28,8 @@ const digestFor = (day: string): DayActivityDigest => buildActivityDigest({
   pulses: [],
   reposSeenBefore: new Set(),
   presence: null,
+  youtubeVisits: [],
+  videoKinds: new Map(),
 });
 const put = (body: unknown, headers: Record<string, string>) =>
   PUT(new Request("https://example.test/api/plan/activity", { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }));

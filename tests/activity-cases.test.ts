@@ -71,7 +71,7 @@ function pulse(ms: number, repo: string): GitPulseRow {
   return { ts: iso(ms), day: DAY, repo_name: repo, branch: "main", head_sha: "abc123", dirty_files: 2, insertions: 10, deletions: 3, status_hash: "0".repeat(64) };
 }
 
-const day = (input: Partial<DayActivity>): DayActivity => ({ day: DAY, samples: [], visits: [], pulses: [], presence: null, ...input });
+const day = (input: Partial<DayActivity>): DayActivity => ({ day: DAY, samples: [], visits: [], pulses: [], presence: null, videos: new Map(), ...input });
 const presentAllDay: PresenceFrame[] = Array.from({ length: 288 }, (_, index) => ({ minute: index * 5, present: true }));
 const awayAllDay: PresenceFrame[] = presentAllDay.map((frame) => ({ ...frame, present: false }));
 const kinds = (cases: ReviewCase[]) => cases.map((reviewCase) => reviewCase.kind);
@@ -300,6 +300,38 @@ describe("activity-cases CLI", () => {
     expect(output).toContain("Wrong predictions (1):");
     expect(output).toMatch(/wrong {3}2026-12-03 10:01-10:02 youtube youtube@\S+: labeled drift, predicted music_switch \(short-youtube-with-audio\)/);
     expect(output).toContain("no case  2026-12-03 18:00-18:30 labeled break");
+  });
+
+  test("YouTube cases show the video's title, channel and kind; kind corrects it and eval scores the model", async () => {
+    const song = "dQw4w9WgXcQ";
+    const talk = "M7lc1UVf-VE";
+    const db = openActivityDb(dbPath);
+    const insert = db.query(`INSERT INTO window_samples VALUES ($ts, $day, $app_bundle_id, $app_name, $window_title, $focused_role, $browser_url,
+      $key_idle_sec, $mouse_idle_sec, $scroll_idle_sec, $audio_playing, $keys_count, $backspaces_count, $clicks_count, $scrolls_count, $redacted)`);
+    for (const row of [
+      ...run(at("12:00"), 60, { ...YOUTUBE, browser_url: `https://www.youtube.com/watch?v=${song}` }),
+      ...run(at("12:01"), 300, { audio_playing: 1 }),
+    ]) insert.run(row);
+    const video = db.query(`INSERT INTO youtube_videos (video_id, seen_at, title, channel, fetched_at, fetch_tries, model_kind, model, tagged_at)
+      VALUES (?, ?, ?, ?, ?, 1, ?, 'fake:1b', ?)`);
+    video.run(song, iso(at("12:00")), "Lofi mix", "Beats Channel", iso(at("12:05")), "learning", iso(at("12:05")));
+    video.run(talk, iso(at("12:00")), "A talk", "Talks", iso(at("12:05")), "learning", iso(at("12:05")));
+    db.close();
+
+    const before = await cli("inspect", DAY);
+    expect(before).toContain(`video ${song}: learning (model) "Lofi mix" by Beats Channel`);
+    expect(before).toContain(`kind: bun scripts/activity-cases.ts kind ${song} <music|learning|work|entertainment|other>`);
+
+    await expect(cli("kind", song, "boring")).rejects.toBeInstanceOf(UsageError);
+    await expect(cli("kind", "not-a-video", "music")).rejects.toBeInstanceOf(UsageError);
+    await expect(cli("kind", "9bZkp7q19f0", "music")).rejects.toThrow(/No video 9bZkp7q19f0/);
+    expect(await cli("kind", `https://youtu.be/${song}`, "music")).toBe(`Saved music for video ${song}.`);
+    await cli("kind", talk, "learning");
+
+    expect(await cli("inspect", DAY)).toContain(`video ${song}: music (yours) "Lofi mix" by Beats Channel`);
+    const output = await cli("eval");
+    expect(output).toContain("YouTube kinds: 2 set by you, 2 of them also tagged by the model, 1 agree (50%).");
+    expect(output).toContain("you said music, model said learning: 1");
   });
 
   test("presence comes from a folder or an origin, and a dead source fails open", async () => {

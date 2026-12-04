@@ -2,11 +2,13 @@ import { z } from "zod";
 import type { BrowserName, BrowserVisitRow, GitPulseRow, WindowSampleRow } from "@/lib/activity-schema";
 import { formatClock, localMinutes } from "@/lib/plan";
 import { presentMinutes, type PresenceFrame } from "@/lib/plan-actuals";
+import { attributeYoutube, type AttributionVisit, type YoutubeKind } from "@/lib/youtube";
 
 // The privacy-safe daily summary of activity.db that leaves the Mac. Everything
 // here is a neutral observation: apps, hostnames, repos, rhythm and idle spans
-// at the desk. Raw URLs, titles, queries and paths stay local, and no rule here
-// calls any of it good or bad. Pure: the caller reads the rows.
+// at the desk, and YouTube minutes by kind. Raw URLs, titles, channels, video
+// IDs, queries and paths stay local, and no rule here calls any of it good or
+// bad. Pure: the caller reads the rows.
 
 export const MAX_DIGEST_BYTES = 16 * 1024;
 const TOP = 8;
@@ -43,7 +45,7 @@ const FEEDS: { domain: RegExp; path: RegExp }[] = [
 
 export type DigestSample = Pick<
   WindowSampleRow,
-  "ts" | "app_bundle_id" | "app_name" | "browser_url" | "key_idle_sec" | "mouse_idle_sec" | "scroll_idle_sec" | "audio_playing" | "keys_count" | "redacted"
+  "ts" | "app_bundle_id" | "app_name" | "browser_url" | "window_title" | "key_idle_sec" | "mouse_idle_sec" | "scroll_idle_sec" | "audio_playing" | "keys_count" | "redacted"
 >;
 /** Web (http or https) visits only. */
 export type DigestVisit = Pick<BrowserVisitRow, "browser" | "visited_at" | "domain" | "path" | "search_query">;
@@ -63,6 +65,10 @@ export type ActivityDigestInput = {
   reposSeenBefore: ReadonlySet<string>;
   /** The webcam's check-ins for the day, or null when they couldn't be read. */
   presence: readonly PresenceFrame[] | null;
+  /** YouTube visits from shortly before the day through its end, ascending, for telling which video played. */
+  youtubeVisits: readonly AttributionVisit[];
+  /** Each tagged video's kind. */
+  videoKinds: ReadonlyMap<string, YoutubeKind>;
 };
 
 const URL_LIKE = /[a-z][a-z0-9+.-]*:\/\//i;
@@ -73,6 +79,17 @@ const minuteOfDay = z.number().int().min(0).max(1440);
 const count = z.number().int().nonnegative();
 
 export const PATTERN_KINDS = ["short_audio_switch", "search_lookup", "feed_scroll"] as const;
+
+export type YoutubeBucket = YoutubeKind | "untagged";
+const kindMinutes = z.object({
+  music: minutes,
+  learning: minutes,
+  work: minutes,
+  entertainment: minutes,
+  other: minutes,
+  untagged: minutes,
+} satisfies Record<YoutubeBucket, typeof minutes>).strict();
+export type KindMinutes = z.infer<typeof kindMinutes>;
 
 export const dayActivityDigestSchema = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -96,6 +113,12 @@ export const dayActivityDigestSchema = z.object({
     at: z.array(minuteOfDay).max(MAX_PATTERN_TIMES),
   }).strict()).max(MAX_PATTERNS),
   fragmentation: z.object({ switchesPerHour: z.number().finite().nonnegative(), medianStretchMinutes: minutes, longestStretchMinutes: minutes }).strict(),
+  /**
+   * YouTube minutes by the video's kind: watching is a video in front,
+   * listening is its audio behind another app. Absent on digests from before
+   * it existed.
+   */
+  youtube: z.object({ watching: kindMinutes, listening: kindMinutes }).strict().optional(),
 }).strict();
 
 export type DayActivityDigest = z.infer<typeof dayActivityDigestSchema>;
@@ -378,6 +401,22 @@ function fragmentation(appRuns: readonly (Run | null)[], trackedMinutes: number)
   };
 }
 
+function youtubeMinutes(input: ActivityDigestInput, moments: readonly Moment[]): NonNullable<DayActivityDigest["youtube"]> {
+  const empty = (): KindMinutes => ({ music: 0, learning: 0, work: 0, entertainment: 0, other: 0, untagged: 0 });
+  const seconds = { watching: empty(), listening: empty() };
+  attributeYoutube(input.samples, input.youtubeVisits).forEach((moment, index) => {
+    if (!moment) return;
+    const kind = (moment.videoId && input.videoKinds.get(moment.videoId)) || "untagged";
+    seconds[moment.mode][kind] += moments[index].seconds;
+  });
+  const toMinutes = (totals: KindMinutes): KindMinutes => {
+    const result = empty();
+    for (const kind of Object.keys(totals) as YoutubeBucket[]) result[kind] = round1(totals[kind] / 60);
+    return result;
+  };
+  return { watching: toMinutes(seconds.watching), listening: toMinutes(seconds.listening) };
+}
+
 /** The day's digest. Deterministic for the same rows, so a retried sync writes the same document. */
 export function buildActivityDigest(input: ActivityDigestInput): DayActivityDigest {
   const minuteOf = minuteClock(input.timeZone);
@@ -397,6 +436,7 @@ export function buildActivityDigest(input: ActivityDigestInput): DayActivityDige
     offMacAtDeskSpans: offMacSpans(moments, input.presence),
     notablePatterns: patterns(siteRuns, input.visits, minuteOf),
     fragmentation: fragmentation(appRuns, trackedMinutes),
+    youtube: youtubeMinutes(input, moments),
   };
 }
 
@@ -408,6 +448,26 @@ function duration(minutes: number): string {
   return whole < 60 ? `${whole}m` : `${Math.floor(whole / 60)}h ${String(whole % 60).padStart(2, "0")}m`;
 }
 
+/**
+ * One YouTube mode as a total and its kinds, most first: `music` when one kind
+ * holds it all, else `entertainment 25m, learning 10m`. Null for no time.
+ */
+export function youtubeModeParts(totals: KindMinutes): { minutes: number; kinds: string } | null {
+  const kinds = (Object.entries(totals) as [YoutubeBucket, number][])
+    .filter(([, value]) => value > 0)
+    .sort(([leftKind, left], [rightKind, right]) => right - left || leftKind.localeCompare(rightKind));
+  if (kinds.length === 0) return null;
+  return {
+    minutes: round1(kinds.reduce((sum, [, value]) => sum + value, 0)),
+    kinds: kinds.length === 1 ? kinds[0][0] : kinds.map(([kind, value]) => `${kind} ${duration(value)}`).join(", "),
+  };
+}
+
+function youtubeModeText(totals: KindMinutes): string | null {
+  const parts = youtubeModeParts(totals);
+  return parts && `${duration(parts.minutes)} (${parts.kinds})`;
+}
+
 const PATTERN_WORDS: Record<NotablePattern["kind"], [one: string, many: string]> = {
   short_audio_switch: ["short switch to audio", "short switches to audio"],
   search_lookup: ["search", "searches"],
@@ -415,7 +475,7 @@ const PATTERN_WORDS: Record<NotablePattern["kind"], [one: string, many: string]>
 };
 
 /**
- * Up to six plain lines for the evening review prompt. Facts only, top few of
+ * Up to seven plain lines for the evening review prompt. Facts only, top few of
  * each, so the model grounds the owner's words without grading the day.
  */
 export function activityPromptLines(digest: DayActivityDigest): string[] {
@@ -430,6 +490,8 @@ export function activityPromptLines(digest: DayActivityDigest): string[] {
     ? ` Noted: ${list(digest.notablePatterns, (pattern) => `${counted(pattern.count, ...PATTERN_WORDS[pattern.kind])} (${pattern.source})`)}.`
     : "";
   const spans = digest.offMacAtDeskSpans;
+  const listening = digest.youtube && youtubeModeText(digest.youtube.listening);
+  const watching = digest.youtube && youtubeModeText(digest.youtube.watching);
   return [
     `What the owner's Mac recorded on ${digest.day}, as neutral facts. Use them only to ground what the owner wrote. Never treat a site, an app or idle time as good or bad on its own.`,
     digest.foregroundByApp.length > 0
@@ -442,6 +504,9 @@ export function activityPromptLines(digest: DayActivityDigest): string[] {
     digest.trackedMinutes > 0 ? `${rhythm}${noted}` : "",
     spans.length > 0
       ? `At the desk but not using the Mac: ${list(spans, (span) => `${formatClock(span.start)}-${formatClock(span.end)}${span.audioPlaying ? " (audio playing)" : ""}`, 6)}.`
+      : "",
+    listening || watching
+      ? `YouTube by the video's kind: ${[listening && `listening ${listening}`, watching && `watching ${watching}`].filter(Boolean).join(", ")}. Listening is its audio behind another app; watching is YouTube in front.`
       : "",
   ].filter(Boolean);
 }

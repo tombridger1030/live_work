@@ -104,8 +104,43 @@ is one pass:
   modification time changed since its last pulse. Git runs with
   `--no-optional-locks`, so it never takes the index lock from you.
 
+- YouTube videos, described below.
+
 Each source writes its rows and its cursor in one transaction, so running it
 twice, or after a crash, adds no duplicates.
+
+### YouTube videos
+
+`agent/activity/youtube.ts` keeps one `youtube_videos` row per video ID seen
+in a `youtube.com/watch?v=`, `youtu.be/`, `/shorts/` or `music.youtube.com`
+URL, in a visit or a sample, after each table's rowid cursor. For videos seen
+in the last 14 days it then:
+
+- Fetches YouTube's public oEmbed (`https://www.youtube.com/oembed?url=<watch
+  URL>&format=json`, no key, only the watch URL sent) for the title and channel.
+  At most 30 a run, 5 at a time, 5 seconds each. A refusal (private, removed)
+  counts a try; after 3 the video is tagged from its history page title. An
+  unreachable YouTube stops the step until the next run without counting a try.
+- Asks the local Ollama model (`lib/ollama.ts`: `TALLY_OLLAMA`,
+  `TALLY_PLAN_MODEL`, else the first installed model) for one kind per video
+  from title and channel: `music`, `learning`, `work`, `entertainment` or
+  `other`. At most 30 a run within 90 seconds. With no model the videos stay
+  untagged until one is available. YouTube Music videos are `music` without
+  asking.
+
+The model's tag (`model_kind`) and the owner's correction (`owner_kind`) are
+separate columns, so a correction is never overwritten. The kind used is the
+owner's, else `music` for YouTube Music, else the model's.
+
+Watching and listening come from `attributeYoutube` (`lib/youtube.ts`). A
+video page in front is watching, while audio plays or input came in the last
+two minutes. Audio while YouTube is not in front is listening to the video
+opened most recently within that audio run or up to five minutes before it
+began; a later video in the run takes over, and silence under two minutes
+does not end the run. With no such video it is other audio, not YouTube. A
+browser sample without a URL whose title ends in ` - YouTube` is matched to
+the history's page titles. With several YouTube tabs open, or another audio
+source starting right after a video, this can name the wrong video.
 
 ```sh
 bun agent/activity/ingest.ts --db /tmp/activity-test.db --spool <dir> --once
@@ -126,7 +161,20 @@ db.query("SELECT * FROM window_samples WHERE day = ? ORDER BY ts").all("2026-12-
 ```
 
 `lib/activity-schema.ts` holds the tables, `openActivityDb` (which creates them),
-and a zod validator per table for rows read back out.
+and a zod validator per table for rows read back out. The schema is at
+`user_version` 2. Opening an older file adds the missing tables in one
+transaction and keeps every row; a newer file is refused. The installed ingest
+bundle must be rebuilt (`./agent/activity/install.sh`) before anything opens
+the database with newer code, or the old bundle refuses the upgraded file.
+
+Correct a video's kind, then score the model against your corrections:
+
+```sh
+bun scripts/activity-cases.ts kind <video-id|youtube-url> <music|learning|work|entertainment|other>
+bun scripts/activity-cases.ts eval
+```
+
+`inspect` shows each case's videos with title, channel and kind.
 
 ## Daily digest on `/plan`
 
@@ -139,7 +187,8 @@ The run reads that day's webcam check-ins from `GET /api/plan?presence=DAY`,
 builds `buildActivityDigest` (`lib/activity-digest.ts`) from a read-only
 connection, and sends it with `PUT /api/plan/activity`, both with the app token
 from `TALLY_APP_TOKEN` or `~/.config/work-live/app-token`. The digest holds app
-names, hostnames, repo and branch names, counts, and minutes of the day. Raw
-URLs, paths, titles and search queries stay in `activity.db`; the server refuses
+names, hostnames, repo and branch names, counts, minutes of the day, and
+YouTube minutes watching and listening per kind (plus untagged). Raw URLs,
+paths, titles, channels, video IDs and search queries stay in `activity.db`; the server refuses
 any digest carrying a URL. An unreachable server is logged under `digest` and
 retried next run, and local capture carries on.

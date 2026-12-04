@@ -5,11 +5,14 @@ import path from "node:path";
 import { z } from "zod";
 import type { ActivitySample } from "@/lib/activity-spool";
 import { appTimeZone, localDayKey } from "@/lib/time";
+import { YOUTUBE_KINDS } from "@/lib/youtube";
 
 // The local activity warehouse. agent/activity/ingest.ts is its only writer,
-// except case_labels, which the case review CLI fills by hand.
+// except case_labels and youtube_videos.owner_kind, which the case review CLI
+// fills by hand.
 
-export const ACTIVITY_SCHEMA_VERSION = 1;
+/** 2 added youtube_videos. Every table is created if missing, so opening upgrades an older file in place. */
+export const ACTIVITY_SCHEMA_VERSION = 2;
 
 export const BROWSER_NAMES = ["aside", "ardia", "chrome", "safari"] as const;
 export type BrowserName = (typeof BROWSER_NAMES)[number];
@@ -88,6 +91,21 @@ CREATE TABLE IF NOT EXISTS case_labels (
   note TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS youtube_videos (
+  video_id TEXT PRIMARY KEY,
+  seen_at TEXT NOT NULL,
+  on_music INTEGER NOT NULL DEFAULT 0,
+  title TEXT,
+  channel TEXT,
+  fetched_at TEXT,
+  fetch_tries INTEGER NOT NULL DEFAULT 0,
+  model_kind TEXT,
+  model TEXT,
+  tagged_at TEXT,
+  owner_kind TEXT,
+  corrected_at TEXT
+);
+CREATE INDEX IF NOT EXISTS youtube_videos_seen ON youtube_videos (seen_at);
 `;
 
 /**
@@ -103,8 +121,12 @@ export function openActivityDb(file: string): Database {
     db.close();
     throw new Error(`${file} has schema version ${version}, newer than ${ACTIVITY_SCHEMA_VERSION}`);
   }
-  db.exec(ACTIVITY_DDL);
-  db.exec(`PRAGMA user_version = ${ACTIVITY_SCHEMA_VERSION}`);
+  if (version < ACTIVITY_SCHEMA_VERSION) {
+    db.transaction(() => {
+      db.exec(ACTIVITY_DDL);
+      db.exec(`PRAGMA user_version = ${ACTIVITY_SCHEMA_VERSION}`);
+    })();
+  }
   return db;
 }
 
@@ -181,6 +203,30 @@ export const caseLabelRowSchema = z.object({
   created_at: isoMs,
 }).strict().refine((row) => row.end_minute > row.start_minute, "A case ends after it starts");
 export type CaseLabelRow = z.infer<typeof caseLabelRowSchema>;
+
+/**
+ * One YouTube video seen in a visit or a sample. `title` is oEmbed's, else the
+ * browser's page title. The model's tag and the owner's correction are kept
+ * apart, so a correction is never overwritten and `eval` can score the model.
+ */
+export const youtubeVideoRowSchema = z.object({
+  video_id: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
+  /** The latest visit or sample that showed it. */
+  seen_at: isoMs,
+  /** Seen on music.youtube.com, which makes it music without asking a model. */
+  on_music: flag,
+  title: z.string().nullable(),
+  channel: z.string().nullable(),
+  /** When oEmbed answered. Null until then. */
+  fetched_at: isoMs.nullable(),
+  fetch_tries: count,
+  model_kind: z.enum(YOUTUBE_KINDS).nullable(),
+  model: z.string().nullable(),
+  tagged_at: isoMs.nullable(),
+  owner_kind: z.enum(YOUTUBE_KINDS).nullable(),
+  corrected_at: isoMs.nullable(),
+}).strict();
+export type YoutubeVideoRow = z.infer<typeof youtubeVideoRowSchema>;
 
 const bit = (value: boolean): 0 | 1 => (value ? 1 : 0);
 

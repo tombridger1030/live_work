@@ -1,7 +1,8 @@
 import { searchQuery } from "@/lib/activity-browsers";
-import type { BrowserVisitRow, CaseLabelRow, GitPulseRow, WindowSampleRow } from "@/lib/activity-schema";
+import type { BrowserVisitRow, CaseLabelRow, GitPulseRow, WindowSampleRow, YoutubeVideoRow } from "@/lib/activity-schema";
 import type { PresenceFrame } from "@/lib/plan-actuals";
 import { appTimeZone, captureIntervalMinutes } from "@/lib/time";
+import { videoKind, youtubeTimeline, youtubeVideo, type KindSource, type YoutubeKind } from "@/lib/youtube";
 
 // Pulls ambiguous stretches of one day out of activity.db rows so the owner can
 // label them by hand, then scores candidate rules against those labels. Every
@@ -51,6 +52,16 @@ export type RepoActivity = {
   deletions: number;
 };
 
+/** A YouTube video a case showed or played, as youtube_videos knows it. */
+export type CaseVideo = {
+  /** Null in a redacted case. */
+  id: string | null;
+  title: string | null;
+  channel: string | null;
+  kind: YoutubeKind | null;
+  kindSource: KindSource | null;
+};
+
 export type ReviewCase = {
   /** `<kind>@<start>`, stable across runs over the same rows. */
   id: string;
@@ -73,6 +84,8 @@ export type ReviewCase = {
   urls: string[];
   titles: string[];
   searchQueries: string[];
+  /** Videos in front, playing behind, or visited during the case. */
+  videos: CaseVideo[];
   repos: RepoActivity[];
   /** Minutes the webcam saw the owner, or null when no presence frames were available. */
   presentMinutes: number | null;
@@ -86,7 +99,11 @@ export type DayActivity = {
   pulses: readonly GitPulseRow[];
   /** Webcam frames for the day, or null when they could not be fetched. Null yields no at-desk-off-Mac cases. */
   presence: readonly PresenceFrame[] | null;
+  /** youtube_videos rows by video ID. A video missing here is shown untagged. */
+  videos: ReadonlyMap<string, VideoFacts>;
 };
+
+export type VideoFacts = Pick<YoutubeVideoRow, "title" | "channel" | "on_music" | "model_kind" | "owner_kind">;
 
 /** One stretch of the same app and site, for the inspect timeline. */
 export type TimelineEntry = {
@@ -283,6 +300,8 @@ class DayIndex {
   readonly prepared: Prepared[];
   readonly segments: Segment[];
   readonly presence: (boolean | null)[] | null;
+  /** The video each sample shows in front or plays behind, or null. */
+  readonly sampleVideo: (string | null)[];
   private readonly visitMs: number[];
   private readonly pulseMs: number[];
 
@@ -290,6 +309,8 @@ class DayIndex {
     this.prepared = prepare(input.samples);
     this.segments = segmentsOf(this.prepared);
     this.presence = presenceByMinute(input.presence);
+    const { front, moments } = youtubeTimeline(input.samples, input.visits);
+    this.sampleVideo = moments.map((moment, index) => moment?.videoId ?? front[index]?.id ?? null);
     this.visitMs = input.visits.map((visit) => Date.parse(visit.visited_at));
     this.pulseMs = input.pulses.map((pulse) => Date.parse(pulse.ts));
   }
@@ -310,9 +331,12 @@ class DayIndex {
     const titles = new Set<string>();
     const queries = new Set<string>();
     const apps = new Set<string>();
+    const videoIds = new Set<string>();
     for (let index = from; index < to; index += 1) {
       const { row, label } = prepared[index];
       apps.add(label);
+      const videoId = this.sampleVideo[index];
+      if (videoId) videoIds.add(videoId);
       if (row.browser_url && !urls.has(row.browser_url)) {
         urls.add(row.browser_url);
         let query: string | null = null;
@@ -328,6 +352,8 @@ class DayIndex {
     for (let index = lowerBound(this.visitMs, startMs, (ms) => ms); index < input.visits.length && this.visitMs[index] < endMs; index += 1) {
       const visit = input.visits[index];
       urls.add(visit.url);
+      const video = youtubeVideo(visit.url);
+      if (video) videoIds.add(video.id);
       if (visit.title) titles.add(visit.title);
       if (visit.search_query) queries.add(visit.search_query);
     }
@@ -367,10 +393,16 @@ class DayIndex {
       urls: [...urls],
       titles: [...titles],
       searchQueries: [...queries],
+      videos: [...videoIds].map((id) => caseVideo(id, input.videos.get(id))),
       repos: [...repos.values()].sort((left, right) => left.repo.localeCompare(right.repo)),
       presentMinutes,
     };
   }
+}
+
+function caseVideo(id: string, facts: VideoFacts | undefined): CaseVideo {
+  const kind = facts ? videoKind(facts) : null;
+  return { id, title: facts?.title ?? null, channel: facts?.channel ?? null, kind: kind?.kind ?? null, kindSource: kind?.source ?? null };
 }
 
 /**
@@ -679,12 +711,13 @@ export function stripQuery(url: string): string {
   }
 }
 
-/** A case safe for an agent to read: URLs without query strings, and no titles or search queries. */
+/** A case safe for an agent to read: URLs without query strings, no titles or search queries, and videos as kinds only. */
 export function redactCase(reviewCase: ReviewCase): ReviewCase {
   return {
     ...reviewCase,
     urls: [...new Set(reviewCase.urls.map(stripQuery))],
     titles: [],
     searchQueries: [],
+    videos: reviewCase.videos.map((video) => ({ ...video, id: null, title: null, channel: null })),
   };
 }

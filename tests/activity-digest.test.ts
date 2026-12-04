@@ -36,6 +36,7 @@ function timeline(clock: string, ...segments: Segment[]): DigestSample[] {
         ts: new Date(instant(clock, offset + elapsed)).toISOString(),
         ...TERMINAL,
         browser_url: null,
+        window_title: null,
         ...typing,
         audio_playing: 0,
         redacted: 0,
@@ -68,6 +69,8 @@ function digest(over: Partial<ActivityDigestInput>): DayActivityDigest {
     pulses: [],
     reposSeenBefore: new Set(),
     presence: [],
+    youtubeVisits: [],
+    videoKinds: new Map(),
     ...over,
   });
 }
@@ -182,6 +185,69 @@ describe("repos", () => {
       { repo: "tally", branch: "feature", pulseCount: 2, changedFiles: 4 },
       { repo: "seen", branch: "main", pulseCount: 1, changedFiles: 1 },
     ]);
+  });
+});
+
+describe("YouTube by kind", () => {
+  const SONG = "dQw4w9WgXcQ";
+  const SHOW = "M7lc1UVf-VE";
+  const LECTURE = "aqz-KE-bpKQ";
+  const watch = (id: string) => `https://www.youtube.com/watch?v=${id}`;
+  const youtubeVisit = (clock: string, id: string) => ({ visited_at: new Date(instant(clock)).toISOString(), url: watch(id), title: "Private video title - YouTube" });
+  const day = () => digest({
+    samples: timeline(
+      "10:00",
+      [600, { ...ASIDE, browser_url: watch(SHOW), audio_playing: 1 }],
+      [240, { ...ASIDE, browser_url: watch(LECTURE), audio_playing: 1 }],
+      [1800, { ...TERMINAL, audio_playing: 1 }],
+      [300, { ...TERMINAL, audio_playing: 0 }],
+      [600, { ...TERMINAL, audio_playing: 1 }],
+    ),
+    youtubeVisits: [youtubeVisit("10:20", SONG)],
+    videoKinds: new Map([[SONG, "music"], [SHOW, "entertainment"], [LECTURE, "learning"]]),
+  });
+
+  test("a video in front is watching; audio behind Terminal is listening to the last video opened, and after a long silence it is not YouTube", () => {
+    expect(day().youtube).toEqual({
+      watching: { music: 0, learning: 4, work: 0, entertainment: 10, other: 0, untagged: 0 },
+      listening: { music: 24, learning: 6, work: 0, entertainment: 0, other: 0, untagged: 0 },
+    });
+  });
+
+  test("the card's line and the review prompt say it in minutes, with no title, channel or video ID", () => {
+    const result = day();
+    const text = JSON.stringify(result);
+    for (const secret of [SONG, SHOW, LECTURE, "Private video title", "watch?v="]) expect(text).not.toContain(secret);
+    const line = activityPromptLines(result).find((entry) => entry.startsWith("YouTube"));
+    expect(line).toBe("YouTube by the video's kind: listening 30m (music 24m, learning 6m), watching 14m (entertainment 10m, learning 4m). Listening is its audio behind another app; watching is YouTube in front.");
+    expect(line).not.toMatch(/drift|distract|wast|unproductive/i);
+  });
+
+  test("the digest carries only minutes per kind; old digests without it still parse", () => {
+    const good = day();
+    expect(parseActivityDigest(JSON.parse(JSON.stringify(good)))).toEqual(good);
+    const { youtube: _youtube, ...old } = good;
+    expect(parseActivityDigest(old)).toEqual(old);
+    expect(activityPromptLines(old).some((entry) => entry.startsWith("YouTube"))).toBe(false);
+    const bad: unknown[] = [
+      { ...good, youtube: { ...good.youtube, other: good.youtube?.watching } },
+      { ...good, youtube: { watching: { ...good.youtube?.watching, videoId: SONG }, listening: good.youtube?.listening } },
+      { ...good, youtube: { watching: { ...good.youtube?.watching, title: 1 }, listening: good.youtube?.listening } },
+      { ...good, youtube: { watching: { music: 1 }, listening: good.youtube?.listening } },
+      { ...good, youtube: { watching: good.youtube?.watching, listening: { ...good.youtube?.listening, music: -1 } } },
+    ];
+    for (const value of bad) expect(() => parseActivityDigest(value)).toThrow();
+  });
+
+  test("a video not yet tagged counts as untagged, and audio with no video before it is not YouTube", () => {
+    const result = digest({
+      samples: timeline("10:00", [120, { ...ASIDE, browser_url: watch(SHOW), audio_playing: 1 }], [600, { ...TERMINAL, audio_playing: 1 }]),
+      youtubeVisits: [],
+    });
+    expect(result.youtube?.watching.untagged).toBe(2);
+    expect(result.youtube?.listening.untagged).toBe(10);
+    const silent = digest({ samples: timeline("10:00", [600, { ...TERMINAL, audio_playing: 1 }]), youtubeVisits: [youtubeVisit("09:00", SONG)] });
+    expect(silent.youtube?.listening).toEqual({ music: 0, learning: 0, work: 0, entertainment: 0, other: 0, untagged: 0 });
   });
 });
 

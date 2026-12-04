@@ -5,7 +5,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runIngest, type IngestOptions } from "@/agent/activity/ingest";
-import { windowSampleRowSchema } from "@/lib/activity-schema";
+import { openActivityDb, windowSampleRowSchema, youtubeVideoRowSchema, type YoutubeVideoRow } from "@/lib/activity-schema";
+import { videoKind } from "@/lib/youtube";
 import type { ActivitySample } from "@/lib/activity-spool";
 import { addChromiumVisits, openChromiumHistory } from "./activity-history-fixtures";
 
@@ -192,5 +193,166 @@ describe("git pulses", () => {
       { repo_name: "demo", branch: "main", dirty_files: 1, insertions: 2, deletions: 0 },
       { repo_name: "demo", branch: "feature", dirty_files: 1, insertions: 2, deletions: 0 },
     ]);
+  });
+});
+
+describe("schema upgrade", () => {
+  test("a version 1 database gains youtube_videos at version 2 and keeps every row", async () => {
+    writeFileSync(path.join(options.spoolDir, "2026-12-03.jsonl"), line(sample("2026-12-03T17:00:00.000Z")));
+    await runIngest(options);
+    const v1 = new Database(options.dbPath);
+    v1.exec("DROP TABLE youtube_videos; PRAGMA user_version = 1;");
+    v1.close();
+
+    const upgraded = openActivityDb(options.dbPath);
+    const version = (upgraded.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    const tables = (upgraded.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((row) => row.name);
+    upgraded.close();
+    expect(version).toBe(2);
+    expect(tables).toContain("youtube_videos");
+    expect(count("window_samples")).toBe(1);
+    expect((await runIngest(options)).windowSamples).toEqual({ inserted: 0, rejected: 0 });
+  });
+
+  test("a database from a newer version is refused, not rewritten", () => {
+    const newer = new Database(options.dbPath, { create: true });
+    newer.exec("PRAGMA user_version = 3;");
+    newer.close();
+    expect(() => openActivityDb(options.dbPath)).toThrow(/newer than 2/);
+  });
+});
+
+describe("YouTube videos", () => {
+  const SONG = "dQw4w9WgXcQ";
+  const TALK = "M7lc1UVf-VE";
+  const MUSIC = "aqz-KE-bpKQ";
+  const GONE = "9bZkp7q19f0";
+  const IN_FRONT = "kJQP7kiw5Fk";
+  const now = new Date("2026-12-03T18:00:00.000Z");
+  const oembedUrl = (id: string) => `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}&format=json`;
+
+  type Fakes = { requests: string[]; prompts: string[]; online: boolean; model: boolean };
+  let fakes: Fakes;
+  const run = () => runIngest({
+    ...options,
+    now,
+    fetch: (async (input: string | URL | Request) => {
+      const url = String(input);
+      fakes.requests.push(url);
+      if (!fakes.online) throw new TypeError("fetch failed");
+      const id = new URL(new URL(url).searchParams.get("url") ?? "").searchParams.get("v");
+      if (id === GONE) return new Response("Unauthorized", { status: 401 });
+      return Response.json({ title: `Title of ${id}`, author_name: `Channel of ${id}`, html: "<iframe>" });
+    }) as typeof fetch,
+    connectModel: async () => (fakes.model
+      ? {
+        model: "fake:1b",
+        chat: async ({ user }) => {
+          fakes.prompts.push(user);
+          return JSON.stringify({ kind: user.includes(TALK) ? "learning" : user.includes("Removed") ? "nonsense" : "music" });
+        },
+      }
+      : null),
+  });
+  const videos = () => {
+    const handle = db();
+    try {
+      return Object.fromEntries((handle.query("SELECT * FROM youtube_videos ORDER BY video_id").all() as YoutubeVideoRow[])
+        .map((row) => [row.video_id, youtubeVideoRowSchema.parse(row)]));
+    } finally {
+      handle.close();
+    }
+  };
+
+  beforeEach(() => {
+    fakes = { requests: [], prompts: [], online: true, model: true };
+    const aside = openChromiumHistory(path.join(options.home, "Library/Application Support/Aside/Default/History"));
+    addChromiumVisits(aside, [
+      { id: 1, url: `https://www.youtube.com/watch?v=${SONG}&list=RD`, title: "(2) Song - YouTube", at: "2026-12-03T17:00:00.000Z" },
+      { id: 2, url: `https://youtu.be/${TALK}`, title: null, at: "2026-12-03T17:01:00.000Z" },
+      { id: 3, url: `https://music.youtube.com/watch?v=${MUSIC}`, title: "Album - YouTube Music", at: "2026-12-03T17:02:00.000Z" },
+      { id: 4, url: `https://www.youtube.com/watch?v=${GONE}`, title: "Removed - YouTube", at: "2026-12-03T17:03:00.000Z" },
+      { id: 5, url: "https://www.youtube.com/results?search_query=private+search", title: "private search - YouTube", at: "2026-12-03T17:04:00.000Z" },
+      { id: 6, url: "https://example.com/a", title: "Example", at: "2026-12-03T17:05:00.000Z" },
+    ]);
+    aside.close();
+    writeFileSync(path.join(options.spoolDir, "2026-12-03.jsonl"), line(sample("2026-12-03T17:06:00.000Z", {
+      appBundleId: "at.studio.AsideBrowser", appName: "Aside", browserUrl: `https://www.youtube.com/shorts/${IN_FRONT}`,
+    })));
+  });
+
+  test("each new video gets oEmbed's channel from its watch URL alone, and the local model's kind once", async () => {
+    const first = await run();
+    expect(first.youtube).toMatchObject({
+      newVideos: 5,
+      oembed: { fetched: 4, failed: 1 },
+      tags: { tagged: 3, failed: 0, model: "fake:1b" },
+    });
+    expect(fakes.requests.sort()).toEqual([SONG, TALK, MUSIC, GONE, IN_FRONT].map(oembedUrl).sort());
+    const rows = videos();
+    expect(rows[SONG]).toMatchObject({ title: `Title of ${SONG}`, channel: `Channel of ${SONG}`, model_kind: "music", model: "fake:1b", fetch_tries: 1 });
+    expect(rows[TALK]).toMatchObject({ model_kind: "learning" });
+    expect(rows[MUSIC]).toMatchObject({ on_music: 1, model_kind: null });
+    expect(videoKind(rows[MUSIC])).toEqual({ kind: "music", source: "url" });
+    expect(rows[GONE]).toMatchObject({ title: "Removed", channel: null, fetched_at: null, fetch_tries: 1, model_kind: null });
+    expect(fakes.prompts).toContain(`Title: Title of ${TALK}\nChannel: Channel of ${TALK}`);
+
+    // A second run asks for nothing it already has; only the refused video is retried.
+    fakes.requests = [];
+    fakes.prompts = [];
+    const second = await run();
+    expect(second.youtube).toMatchObject({ newVideos: 0, oembed: { fetched: 0, failed: 1 }, tags: { tagged: 0 } });
+    expect(fakes.requests).toEqual([oembedUrl(GONE)]);
+    expect(fakes.prompts).toEqual([]);
+  });
+
+  test("a video oEmbed keeps refusing is tagged from its page title; the owner's kind is never replaced", async () => {
+    await run();
+    const writer = openActivityDb(options.dbPath);
+    writer.query("UPDATE youtube_videos SET owner_kind = 'other' WHERE video_id IN (?, ?)").run(GONE, SONG);
+    writer.close();
+    await run();
+    fakes.prompts = [];
+    const third = await run();
+    expect(fakes.prompts).toEqual(["Title: Removed\nChannel: unknown"]);
+    expect(third.youtube.tags).toMatchObject({ tagged: 0, failed: 1 });
+    const rows = videos();
+    expect(rows[SONG]).toMatchObject({ owner_kind: "other", model_kind: "music" });
+    expect(videoKind(rows[SONG])).toEqual({ kind: "other", source: "owner" });
+    expect(rows[GONE]).toMatchObject({ owner_kind: "other", model_kind: null, fetch_tries: 3 });
+  });
+
+  test("YouTube unreachable or no local model leaves videos for a later run and the ingest finishes", async () => {
+    fakes.online = false;
+    fakes.model = false;
+    const offline = await run();
+    expect(offline.windowSamples.inserted).toBe(1);
+    expect(offline.youtube.oembed).toMatchObject({ fetched: 0, failed: 0, skipped: expect.stringMatching(/^oEmbed unreachable/) });
+    expect(fakes.requests.length).toBeLessThanOrEqual(5);
+    expect(Object.values(videos()).every((row) => row.fetch_tries === 0)).toBe(true);
+
+    fakes.online = true;
+    const noModel = await run();
+    expect(noModel.youtube.oembed.fetched).toBe(4);
+    expect(noModel.youtube.tags).toMatchObject({ tagged: 0, skipped: "no local model" });
+
+    fakes.model = true;
+    expect((await run()).youtube.tags.tagged).toBe(3);
+  });
+
+  test("a run fetches at most 30 videos, newest first", async () => {
+    const chrome = openChromiumHistory(path.join(options.home, "Library/Application Support/Google/Chrome/Default/History"));
+    addChromiumVisits(chrome, Array.from({ length: 40 }, (_, index) => ({
+      id: index + 1,
+      url: `https://www.youtube.com/watch?v=bulk${String(index).padStart(7, "0")}`,
+      at: new Date(Date.parse("2026-12-03T16:00:00.000Z") + index * 60_000).toISOString(),
+    })));
+    chrome.close();
+    fakes.model = false;
+    const first = await run();
+    expect(first.youtube.newVideos).toBe(45);
+    expect(first.youtube.oembed.fetched + first.youtube.oembed.failed).toBe(30);
+    expect(fakes.requests).toContain(oembedUrl("bulk0000039"));
+    expect(fakes.requests).not.toContain(oembedUrl("bulk0000000"));
   });
 });

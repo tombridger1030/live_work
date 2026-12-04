@@ -6,15 +6,19 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { discoverHistoryProfiles, HISTORY_TEMP_PREFIX, readHistoryVisits } from "@/lib/activity-browsers";
 import { buildActivityDigest, type DayActivityDigest, type DigestPulse, type DigestSample, type DigestVisit } from "@/lib/activity-digest";
-import { activityDay, activityPaths, openActivityDb, windowSampleRow, type GitPulseRow } from "@/lib/activity-schema";
+import { activityDay, activityPaths, openActivityDb, windowSampleRow, type GitPulseRow, type YoutubeVideoRow } from "@/lib/activity-schema";
 import { parseSpoolLine } from "@/lib/activity-spool";
+import { connectOllama, type Ollama } from "@/lib/ollama";
 import type { PresenceFrame } from "@/lib/plan-actuals";
 import { appTimeZone, shiftDay } from "@/lib/time";
+import { videoKind, type AttributionVisit, type YoutubeKind } from "@/lib/youtube";
+import { enrichYoutube, type YoutubeSummary } from "./youtube";
 
 // The only writer to activity.db. Each run is one pass: unread spool lines,
-// new browser visits, and a git pulse for each repo that changed. Every source
-// commits its rows and its cursor in one transaction, so a run can stop
-// anywhere and the next one converges without duplicates.
+// new browser visits, a git pulse for each repo that changed, then the YouTube
+// videos in them. Every source commits its rows and its cursor in one
+// transaction, so a run can stop anywhere and the next one converges without
+// duplicates.
 
 export type IngestOptions = {
   dbPath: string;
@@ -25,6 +29,10 @@ export type IngestOptions = {
   gitRoots: string[];
   tempParent?: string;
   now?: Date;
+  /** For YouTube's oEmbed. */
+  fetch?: typeof fetch;
+  /** The local model that tags each video's kind. */
+  connectModel?: () => Promise<Ollama | null>;
 };
 
 export type IngestSummary = {
@@ -32,6 +40,7 @@ export type IngestSummary = {
   /** Inserted visits per `browser/profile`. */
   browserVisits: Record<string, number>;
   gitPulses: number;
+  youtube: YoutubeSummary;
   /** Sources this run could not read, with the reason. The next run retries them. */
   skipped: string[];
   durationMs: number;
@@ -217,18 +226,21 @@ async function ingestGit(db: Database, roots: string[], now: Date, skipped: stri
 
 export async function runIngest(options: IngestOptions): Promise<IngestSummary> {
   const started = performance.now();
-  const resolved: Required<IngestOptions> = { tempParent: tmpdir(), now: new Date(), ...options };
+  const resolved: Required<IngestOptions> = { tempParent: tmpdir(), now: new Date(), fetch, connectModel: () => connectOllama(), ...options };
   const db = openActivityDb(resolved.dbPath);
   try {
     const skipped: string[] = [];
     const windowSamples = ingestSpool(db, resolved.spoolDir, resolved.now);
     const browserVisits = ingestBrowsers(db, resolved, skipped);
     const gitPulses = await ingestGit(db, resolved.gitRoots, resolved.now, skipped);
-    return { windowSamples, browserVisits, gitPulses, skipped, durationMs: Math.round(performance.now() - started) };
+    const youtube = await enrichYoutube(db, resolved);
+    return { windowSamples, browserVisits, gitPulses, youtube, skipped, durationMs: Math.round(performance.now() - started) };
   } finally {
     db.close();
   }
 }
+
+type YoutubeVideoKindRow = Pick<YoutubeVideoRow, "video_id" | "owner_kind" | "on_music" | "model_kind">;
 
 /**
  * One day's digest from the warehouse, read-only. `presence` is the webcam's
@@ -237,12 +249,20 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
 export function digestFromDb(dbPath: string, day: string, presence: PresenceFrame[] | null, now: Date, timeZone = appTimeZone()): DayActivityDigest {
   const db = new Database(dbPath, { readonly: true, strict: true });
   try {
-    const samples = db.query(`SELECT ts, app_bundle_id, app_name, browser_url, key_idle_sec, mouse_idle_sec, scroll_idle_sec,
+    const samples = db.query(`SELECT ts, app_bundle_id, app_name, browser_url, window_title, key_idle_sec, mouse_idle_sec, scroll_idle_sec,
       audio_playing, keys_count, redacted FROM window_samples WHERE day = ? ORDER BY ts`).all(day) as DigestSample[];
     const visits = db.query(`SELECT browser, visited_at, domain, path, search_query FROM browser_visits
       WHERE day = ? AND (url LIKE 'http://%' OR url LIKE 'https://%') ORDER BY visited_at`).all(day) as DigestVisit[];
     const pulses = db.query("SELECT ts, repo_name, branch, dirty_files FROM git_pulses WHERE day = ? ORDER BY ts").all(day) as DigestPulse[];
     const seen = db.query("SELECT DISTINCT repo_name FROM git_pulses WHERE day < ?").all(day) as { repo_name: string }[];
+    // The day before too, so audio just after midnight finds the video opened before it.
+    const youtubeVisits = db.query(`SELECT visited_at, url, title FROM browser_visits WHERE day IN (?, ?)
+      AND (url LIKE '%youtube.com/%' OR url LIKE '%youtu.be/%') ORDER BY visited_at`).all(shiftDay(day, -1), day) as AttributionVisit[];
+    const videoKinds = new Map<string, YoutubeKind>();
+    for (const video of db.query("SELECT video_id, owner_kind, on_music, model_kind FROM youtube_videos").all() as YoutubeVideoKindRow[]) {
+      const kind = videoKind(video)?.kind;
+      if (kind) videoKinds.set(video.video_id, kind);
+    }
     return buildActivityDigest({
       day,
       generatedAt: now.toISOString(),
@@ -252,6 +272,8 @@ export function digestFromDb(dbPath: string, day: string, presence: PresenceFram
       pulses,
       reposSeenBefore: new Set(seen.map((row) => row.repo_name)),
       presence,
+      youtubeVisits,
+      videoKinds,
     });
   } finally {
     db.close();

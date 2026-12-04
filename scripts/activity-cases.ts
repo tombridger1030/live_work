@@ -17,6 +17,7 @@ import {
   type EvalReport,
   type OwnerLabel,
   type ReviewCase,
+  type VideoFacts,
 } from "@/lib/activity-cases";
 import {
   ACTIVITY_SCHEMA_VERSION,
@@ -26,12 +27,14 @@ import {
   type BrowserVisitRow,
   type GitPulseRow,
   type WindowSampleRow,
+  type YoutubeVideoRow,
 } from "@/lib/activity-schema";
 import type { PresenceFrame } from "@/lib/plan-actuals";
 import { isValidDayKey } from "@/lib/time";
+import { evaluateKindTags, isYoutubeKind, YOUTUBE_KINDS, youtubeVideo, type KindEval, type YoutubeKind } from "@/lib/youtube";
 
 // Local case review over activity.db. Reads open the database read-only; only
-// `label` writes, and only to case_labels. Webcam presence comes from a folder
+// `label` and `kind` write, to case_labels and youtube_videos.owner_kind. Webcam presence comes from a folder
 // of `<day>.json` files or the Tally origin, and a missing source only means no
 // at-desk-off-Mac cases.
 
@@ -40,6 +43,7 @@ const DEFAULT_ORIGIN = "https://tally-focus.vercel.app";
 const USAGE = `Usage:
   bun scripts/activity-cases.ts inspect <YYYY-MM-DD>
   bun scripts/activity-cases.ts label <YYYY-MM-DD> <HH:MM> <HH:MM> <label> [--bottleneck=yes|no] [--note "..."]
+  bun scripts/activity-cases.ts kind <video-id|youtube-url> <kind>
   bun scripts/activity-cases.ts export <out.json> [--redact]
   bun scripts/activity-cases.ts eval
 
@@ -49,7 +53,8 @@ Options:
   --presence-origin <url>   read them from <url>/api/plan?presence=<day> (default: $TALLY_BASE_URL or ${DEFAULT_ORIGIN})
   --no-presence             skip webcam frames
 
-Labels: ${CASE_LABELS.join(", ")}`;
+Labels: ${CASE_LABELS.join(", ")}
+Video kinds: ${YOUTUBE_KINDS.join(", ")}`;
 const PRESENCE_TIMEOUT_MS = 5_000;
 const TIMELINE_MIN_SEC = 30;
 const LIST_LIMIT = 12;
@@ -120,6 +125,29 @@ export function readDay(db: Database, day: string): { samples: WindowSampleRow[]
   };
 }
 
+/** Every video ingest has seen, by ID. A few thousand rows at most. */
+export function readVideos(db: Database): Map<string, VideoFacts> {
+  const rows = db.query("SELECT video_id, title, channel, on_music, model_kind, owner_kind FROM youtube_videos").all() as
+    (VideoFacts & { video_id: string })[];
+  return new Map(rows.map(({ video_id: id, ...facts }) => [id, facts]));
+}
+
+/** Sets the owner's kind for a video. The model never overwrites it, and `eval` scores the model against it. */
+export function saveKind(file: string, video: string, kind: string, now: Date): { id: string; kind: YoutubeKind } {
+  const id = youtubeVideo(video)?.id ?? (/^[A-Za-z0-9_-]{11}$/.test(video) ? video : null);
+  if (!id) throw new UsageError(`Not a YouTube video ID or URL: ${video}`);
+  if (!isYoutubeKind(kind)) throw new UsageError(`Unknown kind ${kind}. Use one of: ${YOUTUBE_KINDS.join(", ")}`);
+  if (!existsSync(file)) throw new UsageError(`No activity database at ${file}. Run agent/activity/ingest.ts first, or pass --db.`);
+  const db = openActivityDb(file);
+  try {
+    const { changes } = db.query("UPDATE youtube_videos SET owner_kind = ?, corrected_at = ? WHERE video_id = ?").run(kind, now.toISOString(), id);
+    if (changes === 0) throw new UsageError(`No video ${id} in ${file} yet. Ingest adds it once a visit or sample shows it.`);
+  } finally {
+    db.close();
+  }
+  return { id, kind };
+}
+
 const ownerLabelSchema = caseLabelRowSchema.transform((row, context): OwnerLabel => {
   if (isCaseLabel(row.label)) return { ...row, label: row.label };
   context.addIssue({ code: "custom", message: `Unknown label ${row.label}. Use one of: ${CASE_LABELS.join(", ")}` });
@@ -170,7 +198,8 @@ export function saveLabel(file: string, label: OwnerLabel): void {
 /** Cases for each day, extracted the same way `inspect` shows them. */
 export async function casesForDays(db: Database, days: readonly string[], source: PresenceSource | null): Promise<ReviewCase[]> {
   const presence = await Promise.all(days.map((day) => loadPresence(day, source)));
-  return days.flatMap((day, index) => extractReviewCases({ day, ...readDay(db, day), presence: presence[index].frames }));
+  const videos = readVideos(db);
+  return days.flatMap((day, index) => extractReviewCases({ day, ...readDay(db, day), presence: presence[index].frames, videos }));
 }
 
 export type ExportedLabel = {
@@ -252,6 +281,11 @@ export function renderInspect(day: string, rows: ReturnType<typeof readDay>, pre
     if (reviewCase.urls.length) lines.push(`   urls: ${listed(reviewCase.urls)}`);
     if (reviewCase.titles.length) lines.push(`   titles: ${listed(reviewCase.titles)}`);
     if (reviewCase.searchQueries.length) lines.push(`   searches: ${listed(reviewCase.searchQueries)}`);
+    for (const video of reviewCase.videos) {
+      const kind = video.kind ? `${video.kind} (${video.kindSource === "owner" ? "yours" : video.kindSource === "url" ? "YouTube Music" : "model"})` : "untagged";
+      lines.push(`   video ${video.id}: ${kind} ${JSON.stringify(video.title ?? "(no title yet)")}${video.channel ? ` by ${video.channel}` : ""}`);
+    }
+    if (reviewCase.videos.length) lines.push(`   kind: bun scripts/activity-cases.ts kind ${reviewCase.videos[0].id} <${YOUTUBE_KINDS.join("|")}>`);
     for (const repo of reviewCase.repos) {
       lines.push(`   repo: ${repo.repo} (${repo.branch}) ${repo.pulses} pulses, ${repo.dirtyFiles} dirty files, +${repo.insertions} -${repo.deletions}`);
     }
@@ -263,6 +297,15 @@ export function renderInspect(day: string, rows: ReturnType<typeof readDay>, pre
 }
 
 const ratioText = (value: number | null, part: number, whole: number) => (value === null ? "n/a" : `${percent(value)} (${part}/${whole})`);
+
+export function renderKindEval(report: KindEval): string {
+  const lines = [
+    "",
+    `YouTube kinds: ${report.corrected} set by you, ${report.compared} of them also tagged by the model, ${report.agreed} agree (${report.accuracy === null ? "n/a" : percent(report.accuracy)}).`,
+  ];
+  for (const confusion of report.confusions) lines.push(`  you said ${confusion.owner}, model said ${confusion.model}: ${confusion.count}`);
+  return lines.join("\n");
+}
 
 export function renderEval(labelCount: number, report: EvalReport): string {
   const lines = [
@@ -311,7 +354,7 @@ export async function runActivityCases(argv: string[], env: Readonly<Record<stri
     },
   });
   const [command, ...rest] = positionals;
-  const arity: Record<string, number> = { inspect: 1, label: 4, export: 1, eval: 0 };
+  const arity: Record<string, number> = { inspect: 1, label: 4, kind: 2, export: 1, eval: 0 };
   if (!command || !(command in arity) || rest.length !== arity[command]) throw new UsageError(USAGE);
   const dbPath = values.db ?? activityPaths().db;
 
@@ -320,6 +363,11 @@ export async function runActivityCases(argv: string[], env: Readonly<Record<stri
     const row = parseLabel({ day, from, to, label, bottleneck: values.bottleneck, note: values.note }, now);
     saveLabel(dbPath, row);
     return `Saved ${row.label} for ${day} ${from}-${to} (${row.id}).`;
+  }
+  if (command === "kind") {
+    const [video, kind] = rest;
+    const saved = saveKind(dbPath, video, kind, now);
+    return `Saved ${saved.kind} for video ${saved.id}.`;
   }
 
   const source = presenceSource(values, env);
@@ -330,7 +378,7 @@ export async function runActivityCases(argv: string[], env: Readonly<Record<stri
       if (!isValidDayKey(day)) throw new UsageError(`Bad day ${day}. Use YYYY-MM-DD.`);
       const rows = readDay(db, day);
       const presence = await loadPresence(day, source);
-      const cases = extractReviewCases({ day, ...rows, presence: presence.frames });
+      const cases = extractReviewCases({ day, ...rows, presence: presence.frames, videos: readVideos(db) });
       return renderInspect(day, rows, presence, cases, readLabels(db));
     }
     const labels = readLabels(db);
@@ -342,7 +390,8 @@ export async function runActivityCases(argv: string[], env: Readonly<Record<stri
       const caseCount = document.labels.reduce((sum, label) => sum + label.cases.length, 0);
       return `Wrote ${document.labels.length} labels and ${caseCount} cases to ${out}${document.redacted ? " (redacted)" : ". It holds raw URLs, titles and searches; keep it on this Mac"}.`;
     }
-    return renderEval(labels.length, evaluateRulesOnCases(cases, labels));
+    const videos = db.query("SELECT owner_kind, model_kind FROM youtube_videos WHERE owner_kind IS NOT NULL").all() as Pick<YoutubeVideoRow, "owner_kind" | "model_kind">[];
+    return renderEval(labels.length, evaluateRulesOnCases(cases, labels)) + renderKindEval(evaluateKindTags(videos));
   } finally {
     db.close();
   }
