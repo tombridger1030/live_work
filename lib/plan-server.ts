@@ -1,3 +1,5 @@
+import type { DayActivityDigest } from "@/lib/activity-digest";
+import { readActivityDigest } from "@/lib/activity-digest-store";
 import { getDashboardData } from "@/lib/dashboard";
 import { getLedgerData } from "@/lib/ledger-server";
 import type { LedgerData } from "@/lib/ledger";
@@ -32,6 +34,8 @@ export type PlanPageData = {
    */
   nowMinutes: number;
   days: Record<string, PlanDayEvidence>;
+  /** The Mac's activity digest for each elapsed day that has one. Missing or unreadable days are absent. */
+  activity: Record<string, DayActivityDigest>;
   /** Capture history couldn't be read; hours may be low. The plan itself still works. */
   evidenceUnavailable: boolean;
 };
@@ -84,10 +88,16 @@ export async function loadPlanPage(
   const elapsed = weekDays(weekStart).filter((day) => day <= today);
   const { doc } = await defaultPlanStore().read();
 
-  const [ledgerResult, ...frameResults] = await Promise.allSettled([
-    readLedger(now),
-    ...elapsed.map((day) => readDayFrames(day, now, timeZone)),
+  const [[ledgerResult, ...frameResults], digests] = await Promise.all([
+    Promise.allSettled([
+      readLedger(now),
+      ...elapsed.map((day) => readDayFrames(day, now, timeZone)),
+    ]),
+    Promise.all(elapsed.map(readActivityDigest)),
   ]);
+  const activity = Object.fromEntries(
+    digests.flatMap((digest) => (digest ? [[digest.day, digest]] : [])),
+  );
   const ledger =
     ledgerResult.status === "fulfilled"
       ? (ledgerResult.value as LedgerData | null)
@@ -125,6 +135,7 @@ export async function loadPlanPage(
     nowIso: now.toISOString(),
     nowMinutes,
     days,
+    activity,
     evidenceUnavailable,
   };
 }

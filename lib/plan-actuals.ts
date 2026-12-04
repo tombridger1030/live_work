@@ -8,7 +8,8 @@ const SAME_SITTING_GAP_MINUTES = 2 * captureIntervalMinutes;
 /** Week view shows sittings, not every short step away. */
 const LOGGED_MERGE_GAP_MINUTES = 30;
 
-function presentMinutes(frames: readonly PresenceFrame[]): boolean[] {
+/** For each minute of the day, whether the camera saw the owner, filling the gap between captures. */
+export function presentMinutes(frames: readonly PresenceFrame[]): boolean[] {
   const present = new Array<boolean>(24 * 60).fill(false);
   const sorted = [...frames].sort((left, right) => left.minute - right.minute);
   sorted.forEach((frame, index) => {
