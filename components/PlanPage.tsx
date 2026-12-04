@@ -3,6 +3,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ActivityDigestCard } from "@/components/ActivityDigestCard";
 import { PlanCalendar, type CalendarColumn, type StaticBlock } from "@/components/PlanCalendar";
 import { PlanOwnerGate } from "@/components/PlanOwnerGate";
 import { VoiceNote } from "@/components/VoiceNote";
@@ -248,17 +249,20 @@ export function PlanPage({ data, initialView }: { data: PlanPageData; initialVie
           }}
           onDelete={(block) => saveActuals(actualBlocks.filter((candidate) => candidate.id !== block.id))}
         />
-        <VoiceNote
-          key={`note-${reviewDay}`}
-          day={reviewDay}
-          today={today}
-          review={doc.reviews[reviewDay] ?? null}
-          onSaved={(saved) => {
-            confirmed.current = saved;
-            setDoc(saved);
-          }}
-          onSetTomorrow={(day) => send({ op: "applyReview", day })}
-        />
+        <div className="space-y-3">
+          <ActivityDigestCard digest={data.activity[reviewDay] ?? null} />
+          <VoiceNote
+            key={`note-${reviewDay}`}
+            day={reviewDay}
+            today={today}
+            review={doc.reviews[reviewDay] ?? null}
+            onSaved={(saved) => {
+              confirmed.current = saved;
+              setDoc(saved);
+            }}
+            onSetTomorrow={(day) => send({ op: "applyReview", day })}
+          />
+        </div>
         </div>
       )}
 

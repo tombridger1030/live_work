@@ -1,3 +1,4 @@
+import { activityPromptLines, type DayActivityDigest } from "@/lib/activity-digest";
 import {
   PLAN_DAY_END,
   PLAN_DAY_START,
@@ -26,11 +27,15 @@ function clock(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-/** The instructions for one note, with what the owner already has planned. */
+/**
+ * The instructions for one note, with what the owner already has planned and,
+ * when the Mac synced one, a short factual summary of the day's computer activity.
+ */
 export function voicePrompt(
   doc: PlanDoc,
   today: string,
   tomorrow: string,
+  activity: DayActivityDigest | null = null,
 ): string {
   const planned = doc.blocks
     .filter((block) => block.day === tomorrow)
@@ -57,6 +62,7 @@ export function voicePrompt(
     recent.length > 0
       ? `Recent days, for context only: ${recent.join(" | ")}`
       : "",
+    ...(activity ? activityPromptLines(activity) : []),
   ]
     .filter(Boolean)
     .join("\n");

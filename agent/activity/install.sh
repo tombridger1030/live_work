@@ -63,12 +63,16 @@ load_agent "$LABEL" "$PLIST"
 # Every 5 minutes by wall clock; calendar intervals coalesce runs missed during sleep.
 MINUTES=""
 for minute in {0..55..5}; do MINUTES+="    <dict><key>Minute</key><integer>$minute</integer></dict>"$'\n'; done
+# TALLY_BASE_URL is the Tally origin that serves /plan; each run sends it the day's digest. Unset, nothing leaves the Mac.
+SYNC_ENV=""
+[ -n "${TALLY_BASE_URL:-}" ] && SYNC_ENV="  <key>EnvironmentVariables</key><dict><key>TALLY_BASE_URL</key><string>$TALLY_BASE_URL</string></dict>"
 cat > "$INGEST_PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$INGEST_LABEL</string>
   <key>ProgramArguments</key><array><string>$BUN</string><string>$INGEST_JS</string></array>
+$SYNC_ENV
   <key>RunAtLoad</key><true/>
   <key>StartCalendarInterval</key><array>
 $MINUTES  </array>

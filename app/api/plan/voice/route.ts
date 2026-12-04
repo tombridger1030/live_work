@@ -4,6 +4,7 @@ import {
   isOwnerReadAuthorized,
   jsonError,
 } from "@/lib/auth";
+import { readActivityDigest } from "@/lib/activity-digest-store";
 import { getOptionalEnv } from "@/lib/env";
 import { countNote, PlanRuleError } from "@/lib/plan";
 import { draftReview } from "@/lib/plan-review-llm";
@@ -86,7 +87,8 @@ async function saveTypedNote(request: Request): Promise<Response> {
     // Refuse before paying for a model call. Saving checks the cap again atomically.
     countNote(doc, today);
     const tomorrow = shiftDay(reviewDay, 1);
-    const reply = await draftReview(voicePrompt(doc, reviewDay, tomorrow), text);
+    const activity = await readActivityDigest(reviewDay);
+    const reply = await draftReview(voicePrompt(doc, reviewDay, tomorrow, activity), text);
     const review = {
       ...buildVoiceReview(text, reply, reviewDay, tomorrow, now.toISOString(), () => crypto.randomUUID()),
       inputMode: "text" as const,
@@ -132,7 +134,7 @@ export async function GET(request: Request): Promise<Response> {
       {
         job: job && {
           day: job.day,
-          prompt: voicePrompt(doc, job.day, shiftDay(job.day, 1)),
+          prompt: voicePrompt(doc, job.day, shiftDay(job.day, 1), await readActivityDigest(job.day)),
         },
       },
       { headers: noStore },

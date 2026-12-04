@@ -122,3 +122,19 @@ db.query("SELECT * FROM window_samples WHERE day = ? ORDER BY ts").all("2026-12-
 
 `lib/activity-schema.ts` holds the tables, `openActivityDb` (which creates them),
 and a zod validator per table for rows read back out.
+
+## Daily digest on `/plan`
+
+After the local pass, each run sends a privacy-safe summary of today to the
+Tally origin in `TALLY_BASE_URL` (set it when running `install.sh` and the
+installer writes it into the LaunchAgent). It also resends yesterday until one
+copy sent after midnight has landed. Unset, nothing leaves the Mac.
+
+The run reads that day's webcam check-ins from `GET /api/plan?presence=DAY`,
+builds `buildActivityDigest` (`lib/activity-digest.ts`) from a read-only
+connection, and sends it with `PUT /api/plan/activity`, both with the app token
+from `TALLY_APP_TOKEN` or `~/.config/work-live/app-token`. The digest holds app
+names, hostnames, repo and branch names, counts, and minutes of the day. Raw
+URLs, paths, titles and search queries stay in `activity.db`; the server refuses
+any digest carrying a URL. An unreachable server is logged under `digest` and
+retried next run, and local capture carries on.

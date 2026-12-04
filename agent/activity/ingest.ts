@@ -1,12 +1,15 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { discoverHistoryProfiles, HISTORY_TEMP_PREFIX, readHistoryVisits } from "@/lib/activity-browsers";
+import { buildActivityDigest, type DayActivityDigest, type DigestPulse, type DigestSample, type DigestVisit } from "@/lib/activity-digest";
 import { activityDay, activityPaths, openActivityDb, windowSampleRow, type GitPulseRow } from "@/lib/activity-schema";
 import { parseSpoolLine } from "@/lib/activity-spool";
+import type { PresenceFrame } from "@/lib/plan-actuals";
+import { appTimeZone, shiftDay } from "@/lib/time";
 
 // The only writer to activity.db. Each run is one pass: unread spool lines,
 // new browser visits, and a git pulse for each repo that changed. Every source
@@ -227,6 +230,117 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
   }
 }
 
+/**
+ * One day's digest from the warehouse, read-only. `presence` is the webcam's
+ * check-ins for the day, or null when they couldn't be fetched.
+ */
+export function digestFromDb(dbPath: string, day: string, presence: PresenceFrame[] | null, now: Date, timeZone = appTimeZone()): DayActivityDigest {
+  const db = new Database(dbPath, { readonly: true, strict: true });
+  try {
+    const samples = db.query(`SELECT ts, app_bundle_id, app_name, browser_url, key_idle_sec, mouse_idle_sec, scroll_idle_sec,
+      audio_playing, keys_count, redacted FROM window_samples WHERE day = ? ORDER BY ts`).all(day) as DigestSample[];
+    const visits = db.query(`SELECT browser, visited_at, domain, path, search_query FROM browser_visits
+      WHERE day = ? AND (url LIKE 'http://%' OR url LIKE 'https://%') ORDER BY visited_at`).all(day) as DigestVisit[];
+    const pulses = db.query("SELECT ts, repo_name, branch, dirty_files FROM git_pulses WHERE day = ? ORDER BY ts").all(day) as DigestPulse[];
+    const seen = db.query("SELECT DISTINCT repo_name FROM git_pulses WHERE day < ?").all(day) as { repo_name: string }[];
+    return buildActivityDigest({
+      day,
+      generatedAt: now.toISOString(),
+      timeZone,
+      samples,
+      visits,
+      pulses,
+      reposSeenBefore: new Set(seen.map((row) => row.repo_name)),
+      presence,
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export type DigestSyncOptions = {
+  dbPath: string;
+  /** The Tally origin that serves `/plan`, from `$TALLY_BASE_URL`. Null skips the sync. */
+  baseUrl: string | null;
+  token: string | null;
+  now?: Date;
+  fetch?: typeof fetch;
+};
+
+export type DigestSyncDay = { day: string; sent: boolean; presence: boolean; detail?: string };
+export type DigestSyncResult = { skipped: string } | { days: DigestSyncDay[] };
+
+const SYNC_TIMEOUT_MS = 10_000;
+const syncCursor = (day: string) => `digest/${day}`;
+
+async function fetchPresence(options: Required<DigestSyncOptions>, day: string): Promise<PresenceFrame[] | null> {
+  try {
+    const response = await options.fetch(`${options.baseUrl}/api/plan?presence=${day}`, {
+      headers: { authorization: `Bearer ${options.token}` },
+      signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const { frames } = (await response.json()) as { frames?: unknown };
+    if (!Array.isArray(frames)) return null;
+    return frames.filter((frame): frame is PresenceFrame =>
+      Number.isInteger(frame?.minute) && typeof frame?.present === "boolean");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sends today's digest, and yesterday's until one sent after midnight has
+ * landed, so the last minutes of a day are never lost to sleep. Never throws:
+ * the Mac keeps capturing while Tally is unreachable, and the next run retries.
+ */
+export async function syncDigests(options: DigestSyncOptions): Promise<DigestSyncResult> {
+  if (!options.baseUrl) return { skipped: "TALLY_BASE_URL is not set" };
+  if (!options.token) return { skipped: "no app token" };
+  const resolved: Required<DigestSyncOptions> = { now: new Date(), fetch, ...options, baseUrl: options.baseUrl.replace(/\/+$/, ""), token: options.token };
+  const today = activityDay(resolved.now);
+  const yesterday = shiftDay(today, -1);
+  const reader = new Database(resolved.dbPath, { readonly: true, strict: true });
+  const settled = reader.query("SELECT cursor FROM ingest_cursors WHERE source = ?").get(syncCursor(yesterday)) as { cursor: string } | null;
+  reader.close();
+  const days = settled && activityDay(new Date(settled.cursor)) > yesterday ? [today] : [yesterday, today];
+
+  const results: DigestSyncDay[] = [];
+  for (const day of days) {
+    const presence = await fetchPresence(resolved, day);
+    try {
+      const digest = digestFromDb(resolved.dbPath, day, presence, resolved.now);
+      const response = await resolved.fetch(`${resolved.baseUrl}/api/plan/activity`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${resolved.token}`, "content-type": "application/json" },
+        body: JSON.stringify(digest),
+        signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const writer = openActivityDb(resolved.dbPath);
+      try {
+        writeCursor(writer, syncCursor(day), resolved.now.toISOString(), resolved.now);
+      } finally {
+        writer.close();
+      }
+      results.push({ day, sent: true, presence: presence !== null });
+    } catch (error) {
+      results.push({ day, sent: false, presence: presence !== null, detail: (error as Error).message });
+    }
+  }
+  return { days: results };
+}
+
+/** The Mac apps' token: `$TALLY_APP_TOKEN`, else the file the voice worker and film maker read. */
+function appToken(): string | null {
+  if (process.env.TALLY_APP_TOKEN?.trim()) return process.env.TALLY_APP_TOKEN.trim();
+  try {
+    return readFileSync(process.env.TALLY_TOKEN_FILE || path.join(homedir(), ".config", "work-live", "app-token"), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 if (import.meta.main) {
   // Every run is one pass. --once is accepted so the collector and ingest share one verification command.
   const { values } = parseArgs({
@@ -242,5 +356,6 @@ if (import.meta.main) {
     home: homedir(),
     gitRoots,
   });
-  console.log(JSON.stringify({ at: new Date().toISOString(), ...summary }));
+  const digest = await syncDigests({ dbPath: values.db ?? defaults.db, baseUrl: process.env.TALLY_BASE_URL?.trim() || null, token: appToken() });
+  console.log(JSON.stringify({ at: new Date().toISOString(), ...summary, digest }));
 }
