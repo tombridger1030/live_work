@@ -1,6 +1,6 @@
 "use client";
 
-import { Mic, Square } from "lucide-react";
+import { Mic, PenLine, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatClock, type PlanDoc, type VoiceReview } from "@/lib/plan";
@@ -53,15 +53,19 @@ async function toWav(recording: Blob): Promise<Blob> {
 }
 
 /**
- * The evening voice note: talk, read back what Tally took from it, and set tomorrow.
- * Tomorrow's blocks are only a draft until Set tomorrow is pressed. After that they're
- * ordinary blocks, to drag like any other.
+ * The evening note for `day`: type a brain dump (or, for today, talk), read back what
+ * Tally took from it, and set tomorrow. Tomorrow's blocks are only a draft until Set
+ * tomorrow is pressed. After that they're ordinary blocks, to drag like any other.
  */
 export function VoiceNote({
+  day,
+  today,
   review,
   onSaved,
   onSetTomorrow,
 }: {
+  day: string;
+  today: string;
   review: VoiceReview | null;
   onSaved: (doc: PlanDoc) => void;
   onSetTomorrow: (day: string) => void;
@@ -69,7 +73,13 @@ export function VoiceNote({
   const [state, setState] = useState<"idle" | "recording" | "thinking">("idle");
   const [seconds, setSeconds] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
+  const [mode, setMode] = useState<"text" | "voice">("text");
+  const [composing, setComposing] = useState(!review);
+  const [draft, setDraft] = useState("");
   const recorder = useRef<MediaRecorder | null>(null);
+  // A recording is always saved as today's note, so it's offered only on today.
+  const canTalk = day === today;
+  const lapsed = review?.proposals.some(({ block }) => block.day < today) ?? false;
 
   useEffect(() => {
     if (state !== "recording") return;
@@ -129,6 +139,36 @@ export function VoiceNote({
         throw new Error(body.error ?? "That didn't save. Try again.");
       onSaved(body.doc);
       await waitForMac();
+      setComposing(false);
+    } catch (error) {
+      setProblem(
+        error instanceof Error ? error.message : "That didn't save. Try again.",
+      );
+    } finally {
+      setState("idle");
+    }
+  }
+
+  async function submitText() {
+    const text = draft.trim();
+    if (!text || state !== "idle") return;
+    setProblem(null);
+    setState("thinking");
+    try {
+      const response = await fetch("/api/plan/voice", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text, day }),
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        doc?: PlanDoc;
+        error?: string;
+      };
+      if (!response.ok || !body.doc)
+        throw new Error(body.error ?? "That didn't save. Try again.");
+      onSaved(body.doc);
+      setDraft("");
+      setComposing(false);
     } catch (error) {
       setProblem(
         error instanceof Error ? error.message : "That didn't save. Try again.",
@@ -160,33 +200,133 @@ export function VoiceNote({
     }
   }
 
-  return (
-    <section className="space-y-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 text-sm">
-      {state === "recording" ? (
+  const voiceControls =
+    state === "recording" ? (
+      <Button
+        variant="outline"
+        className="w-full"
+        onClick={() => recorder.current?.stop()}
+      >
+        <Square className="size-3.5" aria-hidden /> Stop{" "}
+        <span className="font-mono tabular-nums">
+          {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+        </span>
+      </Button>
+    ) : (
+      <Button
+        className="w-full"
+        disabled={state === "thinking"}
+        onClick={() => void start()}
+      >
+        <Mic className="size-3.5" aria-hidden />{" "}
+        {state === "thinking"
+          ? "Transcribing on your Mac…"
+          : review
+            ? "Talk again"
+            : "Talk through your day"}
+      </Button>
+    );
+
+  const textComposer = (
+    <form
+      className="space-y-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submitText();
+      }}
+    >
+      <textarea
+        aria-label="Brain dump"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            void submitText();
+          }
+        }}
+        disabled={state === "thinking"}
+        rows={7}
+        maxLength={20_000}
+        placeholder="How it went, what got in the way, what you want tomorrow and when."
+        className="w-full resize-y rounded-md border border-white/[0.1] bg-black/20 px-3 py-2 text-sm leading-6 text-zinc-100 outline-none placeholder:text-zinc-600 focus-visible:border-white/25 focus-visible:ring-[3px] focus-visible:ring-white/10 disabled:opacity-60"
+      />
+      <Button
+        type="submit"
+        className="w-full"
+        disabled={state === "thinking" || !draft.trim()}
+      >
+        {state === "thinking" ? (
+          "Reading your day…"
+        ) : (
+          <>
+            Submit{" "}
+            <kbd className="font-sans text-xs opacity-60">⌘ Enter</kbd>
+          </>
+        )}
+      </Button>
+    </form>
+  );
+
+  const switches = (
+    <div className="flex flex-wrap gap-1">
+      {review && !composing ? (
         <Button
+          size="sm"
           variant="outline"
-          className="w-full"
-          onClick={() => recorder.current?.stop()}
+          onClick={() => {
+            setMode("text");
+            setComposing(true);
+          }}
         >
-          <Square className="size-3.5" aria-hidden /> Stop{" "}
-          <span className="font-mono tabular-nums">
-            {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-          </span>
+          <PenLine className="size-3.5" aria-hidden /> Write again
         </Button>
-      ) : (
+      ) : null}
+      {canTalk && (mode === "text" || !composing) ? (
         <Button
-          className="w-full"
-          disabled={state === "thinking"}
-          onClick={() => void start()}
+          size="sm"
+          variant="ghost"
+          className="text-zinc-400"
+          disabled={state !== "idle"}
+          onClick={() => {
+            setMode("voice");
+            setComposing(true);
+            void start();
+          }}
         >
           <Mic className="size-3.5" aria-hidden />{" "}
-          {state === "thinking"
-            ? "Transcribing on your Mac…"
-            : review
-              ? "Talk again"
-              : "Talk through your day"}
+          {composing ? "Talk instead" : "Talk again"}
         </Button>
-      )}
+      ) : null}
+      {composing && mode === "voice" ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="text-zinc-400"
+          disabled={state !== "idle"}
+          onClick={() => setMode("text")}
+        >
+          <PenLine className="size-3.5" aria-hidden /> Type instead
+        </Button>
+      ) : null}
+      {review && composing ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="text-zinc-400"
+          disabled={state !== "idle"}
+          onClick={() => setComposing(false)}
+        >
+          Cancel
+        </Button>
+      ) : null}
+    </div>
+  );
+
+  return (
+    <section className="space-y-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 text-sm">
+      {composing ? (mode === "text" ? textComposer : voiceControls) : null}
+      {switches}
       {problem ? (
         <p role="alert" className="text-xs text-rose-300">
           {problem}
@@ -194,8 +334,10 @@ export function VoiceNote({
       ) : null}
       {review ? (
         <div className="space-y-3">
-          <p className="text-xs leading-5 text-zinc-400">
-            "{review.transcript}"
+          <p className="max-h-48 overflow-y-auto whitespace-pre-wrap text-xs leading-5 text-zinc-400">
+            {review.inputMode === "text"
+              ? review.transcript
+              : `"${review.transcript}"`}
           </p>
           {review.wentWrong ? (
             <div>
@@ -211,8 +353,8 @@ export function VoiceNote({
           ) : null}
           {!review.planned ? (
             <p className="text-xs leading-5 text-amber-200/80">
-              Your words are saved. Drafting tomorrow from them needs a local AI
-              model, which isn't installed on your Mac yet.
+              Your words are saved. Drafting tomorrow from them needs a
+              configured AI model, and none answered this time.
             </p>
           ) : null}
           {review.proposals.length > 0 ? (
@@ -243,16 +385,20 @@ export function VoiceNote({
               size="sm"
               variant="outline"
               className="w-full"
-              disabled={review.applied}
+              disabled={review.applied || lapsed}
               onClick={() => onSetTomorrow(review.day)}
             >
-              {review.applied ? "On tomorrow's calendar" : "Set tomorrow"}
+              {review.applied
+                ? "On tomorrow's calendar"
+                : lapsed
+                  ? "That day has passed"
+                  : "Set tomorrow"}
             </Button>
           ) : null}
         </div>
       ) : (
         <p className="text-xs leading-5 text-zinc-500">
-          Two minutes on how it went and what you want tomorrow. You check the
+          A few lines on how it went and what you want tomorrow. You check the
           plan before it goes on the calendar.
         </p>
       )}

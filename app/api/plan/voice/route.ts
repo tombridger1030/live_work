@@ -5,9 +5,14 @@ import {
   jsonError,
 } from "@/lib/auth";
 import { getOptionalEnv } from "@/lib/env";
-import { PlanRuleError } from "@/lib/plan";
+import { countNote, PlanRuleError } from "@/lib/plan";
+import { draftReview } from "@/lib/plan-review-llm";
 import { defaultPlanStore, updatePlan } from "@/lib/plan-store";
-import { buildVoiceReview, voicePrompt } from "@/lib/plan-voice";
+import {
+  buildVoiceReview,
+  MAX_NOTE_LENGTH,
+  voicePrompt,
+} from "@/lib/plan-voice";
 import { defaultVoiceAudioStore } from "@/lib/plan-voice-audio";
 import { isValidDayKey, localDayKey, shiftDay } from "@/lib/time";
 
@@ -15,7 +20,6 @@ export const dynamic = "force-dynamic";
 
 /** Three minutes at the page's 12 kHz mono, inside Vercel's 4.5 MB request limit. */
 const MAX_AUDIO_BYTES = 4_400_000;
-const MAX_TRANSCRIPT_LENGTH = 20_000;
 const APP_TOKEN_ENV = "TALLY_APP_TOKEN";
 
 const fromMac = (request: Request) =>
@@ -23,13 +27,22 @@ const fromMac = (request: Request) =>
 const noStore = { "cache-control": "no-store" };
 
 /**
- * The owner's recording, as a WAV body, waiting for the Mac to transcribe it. Owner
- * session only, checked before the audio is read, and capped per day. 200 `{ doc }`,
- * 400 no audio, 401 not the owner, 409 today's cap reached, 413 too long.
+ * The owner's evening note. Owner session only, checked before the body is read, and
+ * capped per day across spoken and typed notes.
+ *
+ * JSON `{ text, day? }` is a typed brain dump for `day` (default today, never a future
+ * day). It's reviewed here and saved at once: 200 `{ doc, review }`, 400 empty or bad
+ * day, 409 today's cap reached, 413 over 20,000 characters. With no model configured,
+ * or one that fails, the text still saves with `planned: false`.
+ *
+ * Any other body is a WAV recording, queued for the Mac to transcribe: 200 `{ doc }`,
+ * 400 no audio, 409 cap reached, 413 too long. 401 either way when not the owner.
  */
 export async function POST(request: Request): Promise<Response> {
   if (!isOwnerMutationAuthorized(request, getOptionalEnv("OWNER_SECRET")))
     return jsonError("Unauthorized", 401);
+  if (request.headers.get("content-type")?.startsWith("application/json"))
+    return saveTypedNote(request);
   const audio = Buffer.from(await request.arrayBuffer());
   if (audio.length === 0) return jsonError("No audio", 400);
   if (audio.length > MAX_AUDIO_BYTES)
@@ -48,6 +61,46 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     if (error instanceof PlanRuleError) return jsonError(error.message, 409);
     console.error("[voice] couldn't save the recording", error);
+    return jsonError("That didn't save. Try again.", 503);
+  }
+}
+
+async function saveTypedNote(request: Request): Promise<Response> {
+  const body: unknown = await request.json().catch(() => null);
+  if (typeof body !== "object" || body === null)
+    return jsonError("Invalid note", 400);
+  const { text, day } = body as Record<string, unknown>;
+  if (typeof text !== "string" || !text.trim())
+    return jsonError("Write something first.", 400);
+  if (text.length > MAX_NOTE_LENGTH)
+    return jsonError("That's over 20,000 characters.", 413);
+  const now = new Date();
+  const today = localDayKey(now);
+  const reviewDay = day ?? today;
+  if (typeof reviewDay !== "string" || !isValidDayKey(reviewDay))
+    return jsonError("Invalid day", 400);
+  if (reviewDay > today) return jsonError("That day hasn't happened yet.", 400);
+  const store = defaultPlanStore();
+  try {
+    const { doc } = await store.read();
+    // Refuse before paying for a model call. Saving checks the cap again atomically.
+    countNote(doc, today);
+    const tomorrow = shiftDay(reviewDay, 1);
+    const reply = await draftReview(voicePrompt(doc, reviewDay, tomorrow), text);
+    const review = {
+      ...buildVoiceReview(text, reply, reviewDay, tomorrow, now.toISOString(), () => crypto.randomUUID()),
+      inputMode: "text" as const,
+    };
+    const saved = await updatePlan(
+      store,
+      { op: "saveReview", review },
+      today,
+      new Date().toISOString(),
+    );
+    return Response.json({ doc: saved, review }, { headers: noStore });
+  } catch (error) {
+    if (error instanceof PlanRuleError) return jsonError(error.message, 409);
+    console.error("[voice] couldn't save the typed note", error);
     return jsonError("That didn't save. Try again.", 503);
   }
 }
@@ -121,18 +174,21 @@ export async function PUT(request: Request): Promise<Response> {
     if (
       typeof transcript !== "string" ||
       !transcript.trim() ||
-      transcript.length > MAX_TRANSCRIPT_LENGTH
+      transcript.length > MAX_NOTE_LENGTH
     ) {
       return jsonError("Invalid transcript", 400);
     }
-    const review = buildVoiceReview(
-      transcript,
-      typeof reply === "string" ? reply : null,
-      day,
-      shiftDay(day, 1),
-      now.toISOString(),
-      () => crypto.randomUUID(),
-    );
+    const review = {
+      ...buildVoiceReview(
+        transcript,
+        typeof reply === "string" ? reply : null,
+        day,
+        shiftDay(day, 1),
+        now.toISOString(),
+        () => crypto.randomUUID(),
+      ),
+      inputMode: "voice" as const,
+    };
     await updatePlan(
       store,
       { op: "saveReview", review },
