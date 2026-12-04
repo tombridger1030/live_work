@@ -78,3 +78,47 @@ macOS ties a grant to the app's code signature. The default ad-hoc signature
 (`codesign --sign -`) changes on every rebuild, so a rebuild can drop the
 grants. To keep them, create a self-signed code-signing certificate in Keychain
 Access and build with `TALLY_CODESIGN_IDENTITY="<certificate name>"`.
+
+## Ingest into `activity.db`
+
+`agent/activity/ingest.ts` is the only writer to `activity.db`, next to the
+spool. The installer bundles it into `~/.config/work-live/activity-ingest.js`
+and runs it every 5 minutes as LaunchAgent `com.tombridger.tally-activity-ingest`,
+logging one JSON summary of counts per run to `activity-ingest.log`. Each run
+is one pass:
+
+- Spool lines after each file's saved byte offset, up to the last complete
+  line. A line cut off mid-write waits for the next run. Lines that fail
+  `parseSpoolLine` are counted as rejected and skipped.
+- Browser visits newer than each profile's saved visit id, from temp copies of
+  the Aside, Ardia and Chrome profile `History` files and Safari's `History.db`.
+  Visits synced from another device are left out. A profile that cannot be read
+  is listed under `skipped` and retried next run.
+- One `git_pulses` row per repo in `~/Developer/*` (or the colon-separated
+  folders in `TALLY_GIT_ROOTS`) whose branch, head, status, or a dirty file's
+  modification time changed since its last pulse. Git runs with
+  `--no-optional-locks`, so it never takes the index lock from you.
+
+Each source writes its rows and its cursor in one transaction, so running it
+twice, or after a crash, adds no duplicates.
+
+```sh
+bun agent/activity/ingest.ts --db /tmp/activity-test.db --spool <dir> --once
+```
+
+`--db` and `--spool` default to `activity.db` and `activity-spool/` under the
+folder above. Every run is one pass; `--once` is accepted to match the
+collector. Reading Safari's history from launchd needs Full Disk Access for the
+`bun` binary. Without it Safari shows up under `skipped` and the other browsers
+still ingest.
+
+Open the database read-only to query it:
+
+```ts
+import { Database } from "bun:sqlite";
+const db = new Database(activityPaths().db, { readonly: true });
+db.query("SELECT * FROM window_samples WHERE day = ? ORDER BY ts").all("2026-12-03");
+```
+
+`lib/activity-schema.ts` holds the tables, `openActivityDb` (which creates them),
+and a zod validator per table for rows read back out.
