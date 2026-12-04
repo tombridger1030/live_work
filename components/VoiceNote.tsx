@@ -353,8 +353,8 @@ export function VoiceNote({
           ) : null}
           {!review.planned ? (
             <p className="text-xs leading-5 text-amber-200/80">
-              Your words are saved. Drafting tomorrow from them needs a
-              configured AI model, and none answered this time.
+              Your words are saved. Drafting tomorrow from them needs the
+              local Ollama model on the Mac, and it didn't answer this time.
             </p>
           ) : null}
           {review.proposals.length > 0 ? (
