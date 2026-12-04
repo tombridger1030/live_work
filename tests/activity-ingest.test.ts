@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runIngest, type IngestOptions } from "@/agent/activity/ingest";
+import { runIngest, syncNoteLabels, type IngestOptions } from "@/agent/activity/ingest";
+import type { DayNote } from "@/lib/plan";
 import { openActivityDb, windowSampleRowSchema, youtubeVideoRowSchema, type YoutubeVideoRow } from "@/lib/activity-schema";
 import { videoKind } from "@/lib/youtube";
 import type { ActivitySample } from "@/lib/activity-spool";
@@ -354,5 +355,93 @@ describe("YouTube videos", () => {
     expect(first.youtube.oembed.fetched + first.youtube.oembed.failed).toBe(30);
     expect(fakes.requests).toContain(oembedUrl("bulk0000039"));
     expect(fakes.requests).not.toContain(oembedUrl("bulk0000000"));
+  });
+});
+
+describe("day note labels", () => {
+  // 2026-11-04 20:00Z is 13:00 that day in the app's zone.
+  const now = new Date("2026-11-04T20:00:00.000Z");
+  const note = (over: Partial<DayNote> = {}): DayNote => ({
+    id: "n1", day: "2026-11-04", startMinute: 580, endMinute: 630, text: "drifted on X", tag: "drift",
+    createdAt: "2026-11-04T17:00:00.000Z", updatedAt: "2026-11-04T17:00:00.000Z", ...over,
+  });
+  let served: { status: number; notes: unknown[] };
+  let requests: string[];
+  const sync = (online = true) => syncNoteLabels({
+    dbPath: options.dbPath,
+    baseUrl: "https://tally.test/",
+    token: "app-token",
+    now,
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push(`${String(input)} ${new Headers(init?.headers).get("authorization")}`);
+      if (!online) throw new TypeError("fetch failed");
+      return Response.json({ notes: served.notes }, { status: served.status });
+    }) as typeof fetch,
+  });
+  const labels = () => {
+    const handle = db();
+    try {
+      return handle.query("SELECT id, day, start_minute, end_minute, label, note FROM case_labels ORDER BY id").all() as Record<string, unknown>[];
+    } finally {
+      handle.close();
+    }
+  };
+  const cliLabel = { id: "2026-11-04/09:40-10:30", day: "2026-11-04", start_minute: 580, end_minute: 630, label: "research", bottleneck_match: null, note: "mine", created_at: "2026-11-04T18:00:00.000Z" };
+  const insertLabel = (row: typeof cliLabel) => {
+    const handle = openActivityDb(options.dbPath);
+    handle.query("INSERT INTO case_labels VALUES ($id, $day, $start_minute, $end_minute, $label, $bottleneck_match, $note, $created_at)").run(row);
+    handle.close();
+  };
+
+  beforeEach(() => {
+    served = { status: 200, notes: [] };
+    requests = [];
+    insertLabel(cliLabel);
+  });
+
+  test("each tagged note becomes one label, fetched with the app token, and a second run changes nothing", async () => {
+    served.notes = [note(), note({ id: "n2", tag: "paper", text: "" }), note({ id: "plain", tag: undefined })];
+    expect(await sync()).toEqual({ since: "2026-10-22", notes: 2, upserted: 2, removed: 0 });
+    expect(requests).toEqual(["https://tally.test/api/plan?notesSince=2026-10-22 Bearer app-token"]);
+    expect(labels()).toEqual([
+      { id: cliLabel.id, day: "2026-11-04", start_minute: 580, end_minute: 630, label: "research", note: "mine" },
+      { id: "note:n1", day: "2026-11-04", start_minute: 580, end_minute: 630, label: "drift", note: "drifted on X" },
+      { id: "note:n2", day: "2026-11-04", start_minute: 580, end_minute: 630, label: "paper_writing", note: "" },
+    ]);
+    expect(await sync()).toEqual({ since: "2026-10-22", notes: 2, upserted: 0, removed: 0 });
+  });
+
+  test("an edit updates its label, and a deleted or untagged note loses it; the CLI's label stays", async () => {
+    served.notes = [note(), note({ id: "n2", tag: "phone" })];
+    await sync();
+    served.notes = [note({ startMinute: 560, tag: "work", updatedAt: "2026-11-04T19:00:00.000Z" }), note({ id: "n2", tag: undefined })];
+    expect(await sync()).toMatchObject({ upserted: 1, removed: 1 });
+    expect(labels()).toEqual([
+      expect.objectContaining({ id: cliLabel.id, label: "research" }),
+      expect.objectContaining({ id: "note:n1", start_minute: 560, label: "other_work" }),
+    ]);
+  });
+
+  test("offline, a server error or a bad reply changes nothing", async () => {
+    served.notes = [note()];
+    await sync();
+    served.notes = [];
+    expect(await sync(false)).toEqual({ failed: "fetch failed" });
+    served.status = 503;
+    expect(await sync()).toEqual({ failed: "HTTP 503" });
+    served = { status: 200, notes: [{ ...note(), startMinute: 700 }] };
+    expect(await sync()).toEqual({ failed: "note end is invalid" });
+    expect(labels()).toHaveLength(2);
+  });
+
+  test("labels from before the window are left alone", async () => {
+    insertLabel({ ...cliLabel, id: "note:old", day: "2026-10-10" });
+    served.notes = [note({ id: "old", day: "2026-10-10", text: "edited" })];
+    expect(await sync()).toMatchObject({ notes: 0, removed: 0 });
+    expect(labels().find((row) => row.id === "note:old")).toMatchObject({ note: "mine" });
+  });
+
+  test("with no server configured it does nothing", async () => {
+    expect(await syncNoteLabels({ dbPath: options.dbPath, baseUrl: null, token: "t" })).toEqual({ skipped: "TALLY_BASE_URL is not set" });
   });
 });

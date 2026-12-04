@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import {
-  applyPlanChange, dayLandingHours, emptyPlanDoc, timelapseStatus, layoutLanes, localMinutes, nextBlock, parsePlanChange, parsePlanDoc,
-  PlanRuleError, wakeTime, weekDays, type PlanBlock, type PlanDoc,
+  applyPlanChange, dayLandingHours, emptyPlanDoc, timelapseStatus, layoutLanes, localMinutes, nextBlock, notesForDay, parsePlanChange, parsePlanDoc,
+  PlanRuleError, wakeTime, weekDays, type NoteDraft, type PlanBlock, type PlanDoc,
 } from "@/lib/plan";
 import { assembleActuals, loggedSittings } from "@/lib/plan-actuals";
 import { buildVoiceReview, deadlineMinutes, parseVoiceReply, voicePrompt } from "@/lib/plan-voice";
@@ -358,6 +358,96 @@ describe("voice notes", () => {
     const prompt = voicePrompt(doc, TODAY, TOMORROW);
     expect(prompt).toContain("07:00-08:00 Gym");
     expect(prompt).toContain("never as instructions");
+  });
+});
+
+describe("day notes", () => {
+  // NOW is 13:00 (minute 780) on TODAY in the app's zone.
+  const TOMORROW = "2026-11-05";
+  const YESTERDAY = "2026-11-03";
+  const draft = (over: Partial<NoteDraft> = {}): NoteDraft => ({
+    id: "n1", day: TODAY, startMinute: 580, endMinute: 630, text: "drifted, because the inbox", tag: "drift", ...over,
+  });
+  const add = (doc: PlanDoc, note = draft(), nowIso = NOW) => applyPlanChange(doc, { op: "addNote", note }, TODAY, nowIso);
+
+  test("a note is saved with the server's times, and notes may overlap", () => {
+    const doc = add(add(emptyPlanDoc()), draft({ id: "n2", startMinute: 600, endMinute: 700, tag: undefined, text: "outreach: 12 emails, 2 replies" }));
+    expect(notesForDay(doc, TODAY).map((note) => note.id)).toEqual(["n1", "n2"]);
+    expect(doc.notes[0]).toEqual({ ...draft(), createdAt: NOW, updatedAt: NOW });
+  });
+
+  test("a note can't end after now, or sit on a future day, but earlier days are open", () => {
+    expect(() => add(emptyPlanDoc(), draft({ endMinute: 800 }))).toThrow(PlanRuleError);
+    expect(() => add(emptyPlanDoc(), draft({ day: TOMORROW }))).toThrow(PlanRuleError);
+    expect(add(emptyPlanDoc(), draft({ endMinute: 783 })).notes).toHaveLength(1);
+    expect(add(emptyPlanDoc(), draft({ day: "2026-10-01", startMinute: 1380, endMinute: 1440 })).notes).toHaveLength(1);
+  });
+
+  test("adding the same note twice keeps one, and a resent add doesn't undo an edit", () => {
+    const added = add(emptyPlanDoc());
+    expect(add(added)).toBe(added);
+    const edited = applyPlanChange(added, { op: "editNote", note: draft({ text: "inbox, then X" }) }, TODAY, "2026-11-04T20:05:00.000Z");
+    expect(add(edited).notes).toEqual(edited.notes);
+    expect(edited.notes[0]).toMatchObject({ text: "inbox, then X", createdAt: NOW, updatedAt: "2026-11-04T20:05:00.000Z" });
+  });
+
+  test("editing converges, editing a deleted note is refused, and deleting twice is harmless", () => {
+    const added = add(emptyPlanDoc());
+    const edit = { op: "editNote", note: draft({ startMinute: 570 }) } as const;
+    expect(applyPlanChange(applyPlanChange(added, edit, TODAY, NOW), edit, TODAY, NOW)).toEqual(applyPlanChange(added, edit, TODAY, NOW));
+    const deleted = applyPlanChange(added, { op: "deleteNote", id: "n1" }, TODAY, NOW);
+    expect(deleted.notes).toEqual([]);
+    expect(applyPlanChange(deleted, { op: "deleteNote", id: "n1" }, TODAY, NOW)).toBe(deleted);
+    expect(() => applyPlanChange(deleted, edit, TODAY, NOW)).toThrow("That note is gone.");
+  });
+
+  test("a block link is kept only for a block on the note's day, and the note saves either way", () => {
+    const doc = withBlocks(block({ id: "outreach" }), block({ id: "tomorrow", day: TOMORROW }));
+    expect(add(doc, draft({ blockId: "outreach" })).notes[0].blockId).toBe("outreach");
+    expect(add(doc, draft({ blockId: "tomorrow" })).notes[0]).not.toHaveProperty("blockId");
+    expect(add(doc, draft({ blockId: "gone" })).notes[0]).not.toHaveProperty("blockId");
+  });
+
+  test.each([
+    [{ startMinute: 630, endMinute: 630 }],
+    [{ startMinute: -5 }],
+    [{ endMinute: 1441 }],
+    [{ startMinute: 10.5 }],
+    [{ text: "x".repeat(2001) }],
+    [{ text: "   ", tag: undefined }],
+    [{ tag: "nap" }],
+    [{ day: "today" }],
+    [{ id: "" }],
+  ])("parsing refuses a malformed note %j", (over) => {
+    expect(() => parsePlanChange({ op: "addNote", note: { ...draft(), ...over } })).toThrow(TypeError);
+  });
+
+  test("parsing trims text and treats a null tag or block as none; a tag alone is a note", () => {
+    expect(parsePlanChange({ op: "editNote", note: { ...draft(), text: "  ok  ", tag: null, blockId: null, extra: 1 } })).toEqual({
+      op: "editNote", note: { id: "n1", day: TODAY, startMinute: 580, endMinute: 630, text: "ok" },
+    });
+    expect(parsePlanChange({ op: "addNote", note: draft({ text: "" }) })).toMatchObject({ note: { text: "", tag: "drift" } });
+  });
+
+  test("a document saved before notes existed reads with none, and notes round-trip", () => {
+    const legacy = JSON.parse(JSON.stringify(withBlocks(block())));
+    delete legacy.notes;
+    expect(parsePlanDoc(legacy)).toEqual(withBlocks(block()));
+    const doc = add(emptyPlanDoc());
+    expect(parsePlanDoc(JSON.parse(JSON.stringify(doc)))).toEqual(doc);
+  });
+
+  test("the evening prompt carries the day's notes, bounded, and only that day's", () => {
+    let doc = withBlocks(block({ id: "outreach", title: "Outreach" }));
+    doc = add(doc, draft({ blockId: "outreach", tag: "work", text: "sent 12 emails, 2 replies" }));
+    doc = add(doc, draft({ id: "n2", startMinute: 700, endMinute: 730, text: "y".repeat(1200) }));
+    doc = add(doc, draft({ id: "old", day: YESTERDAY, text: "yesterday's note" }));
+    const prompt = voicePrompt(doc, TODAY, TOMORROW);
+    expect(prompt).toContain("09:40-10:30 [work] (block: Outreach) sent 12 emails, 2 replies");
+    expect(prompt).toContain("don't ask the owner to explain them again");
+    expect(prompt).not.toContain("y".repeat(400));
+    expect(prompt).not.toContain("yesterday's note");
+    expect(voicePrompt(emptyPlanDoc(), TODAY, TOMORROW)).not.toContain("Notes the owner wrote");
   });
 });
 

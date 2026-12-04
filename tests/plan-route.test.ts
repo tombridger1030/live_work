@@ -153,6 +153,55 @@ describe("the menu bar app", () => {
   });
 });
 
+describe("day notes", () => {
+  const bearer = { authorization: `Bearer ${APP_TOKEN}` };
+  const appPost = (body: unknown, headers: Record<string, string> = bearer) =>
+    POST(new Request("https://example.test/api/plan", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }));
+  const appGet = (query = "", headers: Record<string, string> = bearer) => GET(new Request(`https://example.test/api/plan${query}`, { headers }));
+  const yesterday = shiftDay(today, -1);
+  const note = (over = {}) => ({ id: "note-1", day: yesterday, startMinute: 580, endMinute: 630, text: "Private note", tag: "drift", ...over });
+  type Saved = { id: string; text: string; createdAt: string; day: string };
+
+  test("nobody adds or reads notes without the app token or a session", async () => {
+    expect((await POST(post({ op: "addNote", note: note() }))).status).toBe(401);
+    expect((await appPost({ op: "addNote", note: note() }, { authorization: "Bearer wrong" })).status).toBe(401);
+    const read = await appGet(`?notesSince=${yesterday}`, {});
+    expect(read.status).toBe(401);
+    expect(await read.text()).not.toContain("Private note");
+  });
+
+  test("a note the menu bar queued offline keeps its time, and resending it saves it once", async () => {
+    const at = new Date(Date.now() - 5000).toISOString();
+    const first = await appPost({ op: "addNote", note: note(), at });
+    expect(first.status).toBe(200);
+    await appPost({ op: "addNote", note: note({ text: "resent" }), at });
+    const { notes } = (await (await appGet(`?notesSince=${yesterday}`)).json()) as { notes: Saved[] };
+    expect(notes.filter((saved) => saved.id === "note-1")).toEqual([expect.objectContaining({ text: "Private note", createdAt: at })]);
+  });
+
+  test("today's notes ride along with today's blocks, and notesSince leaves out older days", async () => {
+    await appPost({ op: "addNote", note: note({ id: "note-today", day: today, startMinute: 0, endMinute: 1 }) });
+    await appPost({ op: "addNote", note: note({ id: "note-old", day: shiftDay(today, -3) }) });
+    const body = (await (await appGet()).json()) as { notes: Saved[] };
+    expect(body.notes.map((saved) => saved.id)).toEqual(["note-today"]);
+    const since = (await (await appGet(`?notesSince=${yesterday}`)).json()) as { notes: Saved[] };
+    expect(since.notes.map((saved) => saved.id).sort()).toEqual(["note-1", "note-today"]);
+    expect((await appGet("?notesSince=soon")).status).toBe(400);
+  });
+
+  test("the owner edits and deletes from the page; a future note and a malformed one are refused", async () => {
+    const edited = await POST(post({ op: "editNote", note: note({ text: "Edited" }) }, { cookie: cookie() }));
+    expect(((await edited.json()) as { doc: { notes: Saved[] } }).doc.notes.find((saved) => saved.id === "note-1")?.text).toBe("Edited");
+    const deleted = await POST(post({ op: "deleteNote", id: "note-1" }, { cookie: cookie() }));
+    expect(((await deleted.json()) as { doc: { notes: Saved[] } }).doc.notes.map((saved) => saved.id)).not.toContain("note-1");
+    expect((await POST(post({ op: "deleteNote", id: "note-1" }, { cookie: cookie() }))).status).toBe(200);
+    const future = await POST(post({ op: "addNote", note: note({ id: "later", day: shiftDay(today, 1) }) }, { cookie: cookie() }));
+    expect(future.status).toBe(409);
+    expect(((await future.json()) as { error: string }).error).toBe("A note can't end after now.");
+    expect((await POST(post({ op: "addNote", note: note({ text: "x".repeat(2001) }) }, { cookie: cookie() }))).status).toBe(400);
+  });
+});
+
 describe("signing in from the Mac", () => {
   const post = (headers: Record<string, string>) => signInPost(new Request("https://example.test/api/plan/sign-in", { method: "POST", headers }));
   const open = (code: string) => signInGet(new Request(`https://example.test/api/plan/sign-in?code=${encodeURIComponent(code)}`));

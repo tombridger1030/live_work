@@ -1,5 +1,6 @@
 import { searchQuery } from "@/lib/activity-browsers";
 import type { BrowserVisitRow, CaseLabelRow, GitPulseRow, WindowSampleRow, YoutubeVideoRow } from "@/lib/activity-schema";
+import type { DayNote, NoteTag } from "@/lib/plan";
 import type { PresenceFrame } from "@/lib/plan-actuals";
 import { appTimeZone, captureIntervalMinutes } from "@/lib/time";
 import { videoKind, youtubeTimeline, youtubeVideo, type KindSource, type YoutubeKind } from "@/lib/youtube";
@@ -28,6 +29,39 @@ export function isCaseLabel(value: string): value is CaseLabel {
 
 /** A stored label whose `label` is known to be one of `CASE_LABELS`. */
 export type OwnerLabel = Omit<CaseLabelRow, "label"> & { label: CaseLabel };
+
+/**
+ * The label a tagged day note stands for. A note can't say whether work was the
+ * bottleneck, so `work` is `other_work`, and `phone` is `phone_drift` because
+ * phone work the owner meant as work gets the `work` tag. Untagged notes are
+ * not labels.
+ */
+export const NOTE_TAG_LABELS: Record<NoteTag, CaseLabel> = {
+  work: "other_work",
+  research: "research",
+  paper: "paper_writing",
+  phone: "phone_drift",
+  break: "break",
+  drift: "drift",
+};
+
+/** Labels mirrored from day notes have ids `note:<note id>`, apart from the CLI's `<day>/<from>-<to>`. */
+export const NOTE_LABEL_PREFIX = "note:";
+
+/** The case label row a day note becomes, or null for an untagged note. Newer edits win ties in `matchLabels`. */
+export function noteLabelRow(note: DayNote): CaseLabelRow | null {
+  if (!note.tag) return null;
+  return {
+    id: `${NOTE_LABEL_PREFIX}${note.id}`,
+    day: note.day,
+    start_minute: note.startMinute,
+    end_minute: note.endMinute,
+    label: NOTE_TAG_LABELS[note.tag],
+    bottleneck_match: null,
+    note: note.text,
+    created_at: new Date(note.updatedAt).toISOString(),
+  };
+}
 
 export const CASE_KINDS = ["youtube", "x", "at_desk_off_mac", "multi_repo", "low_input"] as const;
 export type CaseKind = (typeof CASE_KINDS)[number];

@@ -7,6 +7,7 @@ import {
 import { getOptionalEnv } from "@/lib/env";
 import {
   localMinutes,
+  notesForDay,
   parsePlanChange,
   PlanRuleError,
   type PlanChange,
@@ -47,11 +48,13 @@ function changeTime(body: unknown, trusted: boolean, now: Date): Date | null {
 }
 
 /**
- * Today's blocks and timer for the menu bar app. Owner only: the plan is private.
- * 200 with `{ today, nowIso, nowMinutes, blocks, run, finished }`, blocks ascending
- * by start. 401 otherwise. 503 if storage fails, so the app keeps its last copy.
- * With `?presence=YYYY-MM-DD`, returns that day's `{ frames: [{ minute, present }] }`
- * instead, for the timelapse to drop away time; 404 if the day has none.
+ * Today's blocks, timer and notes for the menu bar app. Owner only: the plan is private.
+ * 200 with `{ today, nowIso, nowMinutes, blocks, run, finished, notes }`, blocks and
+ * notes ascending by start. 401 otherwise. 503 if storage fails, so the app keeps its
+ * last copy. With `?presence=YYYY-MM-DD`, returns that day's `{ frames: [{ minute, present }] }`
+ * instead, for the timelapse to drop away time; 404 if the day has none. With
+ * `?notesSince=YYYY-MM-DD`, returns `{ since, notes }`: every note on that day or later,
+ * for the Mac's case review to mirror.
  */
 export async function GET(request: Request): Promise<Response> {
   if (
@@ -62,7 +65,20 @@ export async function GET(request: Request): Promise<Response> {
   }
   const now = new Date();
   const today = localDayKey(now);
-  const presenceDay = new URL(request.url).searchParams.get("presence");
+  const params = new URL(request.url).searchParams;
+  const notesSince = params.get("notesSince");
+  if (notesSince !== null) {
+    if (!isValidDayKey(notesSince)) return jsonError("Invalid day", 400);
+    try {
+      const { doc } = await defaultPlanStore().read();
+      const notes = doc.notes.filter((note) => note.day >= notesSince);
+      return Response.json({ since: notesSince, notes }, { headers: { "cache-control": "no-store" } });
+    } catch (error) {
+      console.error("[plan] notes read failed", error);
+      return jsonError("The plan could not be read.", 503);
+    }
+  }
+  const presenceDay = params.get("presence");
   if (presenceDay !== null) {
     if (!isValidDayKey(presenceDay)) return jsonError("Invalid day", 400);
     try {
@@ -93,6 +109,7 @@ export async function GET(request: Request): Promise<Response> {
         blocks,
         run: doc.run,
         finished,
+        notes: notesForDay(doc, today),
       },
       { headers: { "cache-control": "no-store" } },
     );

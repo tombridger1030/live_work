@@ -6,9 +6,11 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { discoverHistoryProfiles, HISTORY_TEMP_PREFIX, readHistoryVisits } from "@/lib/activity-browsers";
 import { buildActivityDigest, type DayActivityDigest, type DigestPulse, type DigestSample, type DigestVisit } from "@/lib/activity-digest";
-import { activityDay, activityPaths, openActivityDb, windowSampleRow, type GitPulseRow, type YoutubeVideoRow } from "@/lib/activity-schema";
+import { NOTE_LABEL_PREFIX, noteLabelRow } from "@/lib/activity-cases";
+import { activityDay, activityPaths, openActivityDb, windowSampleRow, type CaseLabelRow, type GitPulseRow, type YoutubeVideoRow } from "@/lib/activity-schema";
 import { parseSpoolLine } from "@/lib/activity-spool";
 import { connectOllama, type Ollama } from "@/lib/ollama";
+import { parseDayNote } from "@/lib/plan";
 import type { PresenceFrame } from "@/lib/plan-actuals";
 import { appTimeZone, shiftDay } from "@/lib/time";
 import { videoKind, type AttributionVisit, type YoutubeKind } from "@/lib/youtube";
@@ -353,6 +355,58 @@ export async function syncDigests(options: DigestSyncOptions): Promise<DigestSyn
   return { days: results };
 }
 
+/** Days of notes mirrored each run, today included. Notes on older days keep the labels they last had. */
+const NOTE_LABEL_DAYS = 14;
+
+export type NoteLabelSyncResult = { skipped: string } | { failed: string } | { since: string; notes: number; upserted: number; removed: number };
+
+/**
+ * Mirrors the owner's tagged day notes from the last NOTE_LABEL_DAYS days into
+ * case_labels as `note:<id>` rows. Converges on what the server holds: a new or
+ * edited note upserts its row, and a deleted or untagged one loses it. Labels
+ * the CLI wrote are never touched. Never throws, and an unreachable server or a
+ * reply that doesn't parse changes nothing, so an offline run can't erase labels.
+ */
+export async function syncNoteLabels(options: DigestSyncOptions): Promise<NoteLabelSyncResult> {
+  if (!options.baseUrl) return { skipped: "TALLY_BASE_URL is not set" };
+  if (!options.token) return { skipped: "no app token" };
+  const now = options.now ?? new Date();
+  const since = shiftDay(activityDay(now), -(NOTE_LABEL_DAYS - 1));
+  let rows: CaseLabelRow[];
+  try {
+    const response = await (options.fetch ?? fetch)(`${options.baseUrl.replace(/\/+$/, "")}/api/plan?notesSince=${since}`, {
+      headers: { authorization: `Bearer ${options.token}` },
+      signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { notes } = (await response.json()) as { notes?: unknown };
+    if (!Array.isArray(notes)) throw new Error("reply has no notes");
+    rows = notes.map(parseDayNote).filter((note) => note.day >= since).flatMap((note) => noteLabelRow(note) ?? []);
+  } catch (error) {
+    return { failed: (error as Error).message };
+  }
+  const db = openActivityDb(options.dbPath);
+  try {
+    // Unchanged rows aren't rewritten, so `upserted` counts real changes and a repeat run reports 0.
+    const upsert = db.query(`INSERT INTO case_labels VALUES ($id, $day, $start_minute, $end_minute, $label, $bottleneck_match, $note, $created_at)
+      ON CONFLICT (id) DO UPDATE SET day = excluded.day, start_minute = excluded.start_minute, end_minute = excluded.end_minute,
+        label = excluded.label, note = excluded.note, created_at = excluded.created_at
+      WHERE (day, start_minute, end_minute, label, note, created_at)
+        IS NOT (excluded.day, excluded.start_minute, excluded.end_minute, excluded.label, excluded.note, excluded.created_at)`);
+    const mirrored = db.query("SELECT id FROM case_labels WHERE substr(id, 1, ?) = ? AND day >= ?");
+    const remove = db.query("DELETE FROM case_labels WHERE id = ?");
+    return db.transaction(() => {
+      const upserted = rows.reduce((sum, row) => sum + upsert.run(row).changes, 0);
+      const kept = new Set(rows.map((row) => row.id));
+      const stale = (mirrored.all(NOTE_LABEL_PREFIX.length, NOTE_LABEL_PREFIX, since) as { id: string }[]).filter((row) => !kept.has(row.id));
+      for (const row of stale) remove.run(row.id);
+      return { since, notes: rows.length, upserted, removed: stale.length };
+    })();
+  } finally {
+    db.close();
+  }
+}
+
 /** The Mac apps' token: `$TALLY_APP_TOKEN`, else the file the voice worker and film maker read. */
 function appToken(): string | null {
   if (process.env.TALLY_APP_TOKEN?.trim()) return process.env.TALLY_APP_TOKEN.trim();
@@ -378,6 +432,8 @@ if (import.meta.main) {
     home: homedir(),
     gitRoots,
   });
-  const digest = await syncDigests({ dbPath: values.db ?? defaults.db, baseUrl: process.env.TALLY_BASE_URL?.trim() || null, token: appToken() });
-  console.log(JSON.stringify({ at: new Date().toISOString(), ...summary, digest }));
+  const remote = { dbPath: values.db ?? defaults.db, baseUrl: process.env.TALLY_BASE_URL?.trim() || null, token: appToken() };
+  const digest = await syncDigests(remote);
+  const notes = await syncNoteLabels(remote);
+  console.log(JSON.stringify({ at: new Date().toISOString(), ...summary, digest, notes }));
 }

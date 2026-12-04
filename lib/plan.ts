@@ -1,4 +1,4 @@
-import { shiftDay } from "@/lib/time";
+import { appTimeZone, shiftDay } from "@/lib/time";
 
 /**
  * The owner's week plan: the rules, with no storage or UI. Runs identically in
@@ -14,6 +14,10 @@ const DEFAULT_WAKE_TO_DESK_MINUTES = 60;
 const MAX_TITLE_LENGTH = 120;
 const MAX_ACTUALS_PER_DAY = 200;
 const MAX_VOICE_NOTES_PER_DAY = 10;
+export const MAX_DAY_NOTE_LENGTH = 2000;
+const MAX_DAY_NOTES_PER_DAY = 100;
+/** Slack for a note ending "now" on a clock a little ahead of the server's. */
+const NOTE_CLOCK_GRACE_MINUTES = 5;
 
 /** `drift` exists only in what happened: nobody plans to drift. */
 export type BlockKind = "work" | "away" | "drift";
@@ -52,6 +56,31 @@ export type VoiceReview = {
   applied: boolean;
 };
 
+/** What a stretch of the day was. Each tag maps to one case review label (lib/activity-cases.ts). */
+export const NOTE_TAGS = ["work", "research", "paper", "phone", "break", "drift"] as const;
+export type NoteTag = (typeof NOTE_TAGS)[number];
+
+/**
+ * A few words about one stretch of one day, written as it happens rather than
+ * reconstructed in the evening. Minutes are local, end exclusive, and may overlap
+ * other notes. `blockId`, when set, names a plan block on the same day.
+ */
+export type DayNote = {
+  id: string;
+  day: string;
+  startMinute: number;
+  endMinute: number;
+  /** Trimmed. Empty only when the note has a tag. */
+  text: string;
+  tag?: NoteTag;
+  blockId?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** A note as a client sends it. The server stamps the times. */
+export type NoteDraft = Omit<DayNote, "createdAt" | "updatedAt">;
+
 export type TimelapseAction = "auto" | "start" | "stop" | "confirm";
 
 /** The day's recording switch. Only ever one; a new day's Start replaces it. */
@@ -70,6 +99,7 @@ export type PlanDoc = {
   voiceUse: { day: string; count: number } | null;
   /** The recording waiting for the Mac to transcribe it. */
   voiceJob: { day: string; at: string; failed: boolean } | null;
+  notes: DayNote[];
 };
 
 export type PlanChange =
@@ -82,13 +112,17 @@ export type PlanChange =
   | { op: "queueVoice" }
   | { op: "failVoice" }
   | { op: "saveReview"; review: VoiceReview }
-  | { op: "applyReview"; day: string };
+  | { op: "applyReview"; day: string }
+  /** Adding an id that's already saved changes nothing, so a resent add can't undo a later edit. */
+  | { op: "addNote"; note: NoteDraft }
+  | { op: "editNote"; note: NoteDraft }
+  | { op: "deleteNote"; id: string };
 
 /** A well-formed change the plan's rules refuse. Its message is safe to show the owner. */
 export class PlanRuleError extends Error {}
 
 export function emptyPlanDoc(): PlanDoc {
-  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES, timelapse: null, reviews: {}, voiceUse: null, voiceJob: null };
+  return { blocks: [], actuals: {}, run: null, finished: {}, wakeToDeskMinutes: DEFAULT_WAKE_TO_DESK_MINUTES, timelapse: null, reviews: {}, voiceUse: null, voiceJob: null, notes: [] };
 }
 
 function isDayKey(value: unknown): value is string {
@@ -117,6 +151,44 @@ function parseBlock(value: unknown): PlanBlock {
   return { id, day, start, end, title, kind, timer };
 }
 
+function isNoteTag(value: unknown): value is NoteTag {
+  return (NOTE_TAGS as readonly unknown[]).includes(value);
+}
+
+/**
+ * Validates a note from outside the process: whole minutes in one day with the end
+ * after the start, bounded text that says something (words or a tag), and a known
+ * tag. Text is trimmed; a missing or null tag or block means none.
+ */
+function parseNoteDraft(value: unknown): NoteDraft {
+  if (!isRecord(value)) throw new TypeError("note must be an object");
+  const { id, day, startMinute, endMinute, text, tag, blockId } = value;
+  if (typeof id !== "string" || id.length === 0 || id.length > 64) throw new TypeError("note id is invalid");
+  if (!isDayKey(day)) throw new TypeError("note day is invalid");
+  if (typeof startMinute !== "number" || !Number.isInteger(startMinute) || startMinute < 0) throw new TypeError("note start is invalid");
+  if (typeof endMinute !== "number" || !Number.isInteger(endMinute) || endMinute > PLAN_DAY_END || endMinute <= startMinute) {
+    throw new TypeError("note end is invalid");
+  }
+  if (typeof text !== "string" || text.length > MAX_DAY_NOTE_LENGTH) throw new TypeError("note text is invalid");
+  const noteTag = tag ?? undefined;
+  if (noteTag !== undefined && !isNoteTag(noteTag)) throw new TypeError("note tag is invalid");
+  const linked = blockId ?? undefined;
+  if (linked !== undefined && (typeof linked !== "string" || linked.length === 0 || linked.length > 64)) {
+    throw new TypeError("note blockId is invalid");
+  }
+  const trimmed = text.trim();
+  if (!trimmed && !noteTag) throw new TypeError("note is empty");
+  return { id, day, startMinute, endMinute, text: trimmed, ...(noteTag ? { tag: noteTag } : {}), ...(linked ? { blockId: linked } : {}) };
+}
+
+/** Validates a saved note, timestamps included. */
+export function parseDayNote(value: unknown): DayNote {
+  const draft = parseNoteDraft(value);
+  const { createdAt, updatedAt } = value as Record<string, unknown>;
+  if (typeof createdAt !== "string" || typeof updatedAt !== "string") throw new TypeError("note times are invalid");
+  return { ...draft, createdAt, updatedAt };
+}
+
 /** Parses a request body into a change. Throws TypeError on anything else; unknown fields are dropped. */
 export function parsePlanChange(value: unknown): PlanChange {
   if (!isRecord(value)) throw new TypeError("change must be an object");
@@ -142,6 +214,12 @@ export function parsePlanChange(value: unknown): PlanChange {
     case "applyReview":
       if (!isDayKey(value.day)) throw new TypeError("day is invalid");
       return { op: "applyReview", day: value.day };
+    case "addNote":
+    case "editNote":
+      return { op: value.op, note: parseNoteDraft(value.note) };
+    case "deleteNote":
+      if (typeof value.id !== "string" || value.id.length === 0) throw new TypeError("id is invalid");
+      return { op: "deleteNote", id: value.id };
     default:
       throw new TypeError("unknown change");
   }
@@ -176,6 +254,8 @@ export function parsePlanDoc(value: unknown): PlanDoc {
     reviews: isRecord(value.reviews) ? (value.reviews as PlanDoc["reviews"]) : {},
     voiceUse: isRecord(value.voiceUse) ? (value.voiceUse as PlanDoc["voiceUse"]) : null,
     voiceJob: isRecord(value.voiceJob) ? (value.voiceJob as PlanDoc["voiceJob"]) : null,
+    // Absent on documents saved before day notes existed.
+    notes: Array.isArray(value.notes) ? value.notes.map(parseDayNote) : [],
   };
 }
 
@@ -200,6 +280,9 @@ function finishRun(doc: PlanDoc, stoppedAt: string): PlanDoc {
  * - One timer at a time: starting a block finishes whatever was running, and
  *   only today's titled work blocks can start.
  * - Deleting the running block ends the run without recording it.
+ * - Notes can be written for any day up to now, never past it. A note's block
+ *   link is kept only if that block is on the note's day; otherwise the note
+ *   saves unlinked, so a note queued offline is never lost to a moved block.
  *
  * Throws PlanRuleError when a rule refuses the change.
  */
@@ -269,7 +352,46 @@ export function applyPlanChange(doc: PlanDoc, change: PlanChange, today: string,
         reviews: { ...doc.reviews, [change.day]: { ...review, applied: true } },
       };
     }
+    case "addNote": {
+      if (doc.notes.some((note) => note.id === change.note.id)) return doc;
+      checkNoteTime(change.note, today, nowIso);
+      if (doc.notes.filter((note) => note.day === change.note.day).length >= MAX_DAY_NOTES_PER_DAY) {
+        throw new PlanRuleError("That day has all the notes it can hold.");
+      }
+      return { ...doc, notes: [...doc.notes, { ...linkedNote(doc, change.note), createdAt: nowIso, updatedAt: nowIso }] };
+    }
+    case "editNote": {
+      const existing = doc.notes.find((note) => note.id === change.note.id);
+      if (!existing) throw new PlanRuleError("That note is gone.");
+      checkNoteTime(change.note, today, nowIso);
+      const edited: DayNote = { ...linkedNote(doc, change.note), createdAt: existing.createdAt, updatedAt: nowIso };
+      return { ...doc, notes: doc.notes.map((note) => (note.id === edited.id ? edited : note)) };
+    }
+    case "deleteNote":
+      return doc.notes.some((note) => note.id === change.id)
+        ? { ...doc, notes: doc.notes.filter((note) => note.id !== change.id) }
+        : doc;
   }
+}
+
+function checkNoteTime(note: NoteDraft, today: string, nowIso: string): void {
+  const nowMinutes = localMinutes(new Date(nowIso), appTimeZone());
+  if (note.day > today || (note.day === today && note.endMinute > nowMinutes + NOTE_CLOCK_GRACE_MINUTES)) {
+    throw new PlanRuleError("A note can't end after now.");
+  }
+}
+
+function linkedNote(doc: PlanDoc, note: NoteDraft): NoteDraft {
+  if (!note.blockId || doc.blocks.some((block) => block.id === note.blockId && block.day === note.day)) return note;
+  const { id, day, startMinute, endMinute, text, tag } = note;
+  return { id, day, startMinute, endMinute, text, ...(tag ? { tag } : {}) };
+}
+
+/** One day's notes in time order. */
+export function notesForDay(doc: PlanDoc, day: string): DayNote[] {
+  return doc.notes
+    .filter((note) => note.day === day)
+    .sort((left, right) => left.startMinute - right.startMinute || left.endMinute - right.endMinute);
 }
 
 /** Today's note count plus this one. Spoken and typed notes share the cap; PlanRuleError once it's reached. */

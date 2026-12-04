@@ -4,12 +4,13 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityDigestCard } from "@/components/ActivityDigestCard";
+import { DayNotes } from "@/components/DayNotes";
 import { PlanCalendar, type CalendarColumn, type StaticBlock } from "@/components/PlanCalendar";
 import { PlanOwnerGate } from "@/components/PlanOwnerGate";
 import { VoiceNote } from "@/components/VoiceNote";
 import { Button } from "@/components/ui/button";
 import {
-  applyPlanChange, dayLandingHours, formatClock, nextBlock, PLAN_SNAP_MINUTES, wakeTime, weekDays,
+  applyPlanChange, dayLandingHours, formatClock, nextBlock, notesForDay, PLAN_SNAP_MINUTES, wakeTime, weekDays,
   type PlanBlock, type PlanChange, type PlanDoc,
 } from "@/lib/plan";
 import { WEEKLY_HOURS_TARGET } from "@/lib/ledger";
@@ -251,6 +252,14 @@ export function PlanPage({ data, initialView }: { data: PlanPageData; initialVie
         />
         <div className="space-y-3">
           <ActivityDigestCard digest={data.activity[reviewDay] ?? null} />
+          <DayNotes
+            key={`day-notes-${reviewDay}`}
+            day={reviewDay}
+            nowMinute={reviewDay === today ? nowMinutes : null}
+            notes={notesForDay(doc, reviewDay)}
+            blocks={planBlocks}
+            onChange={send}
+          />
           <VoiceNote
             key={`note-${reviewDay}`}
             day={reviewDay}
