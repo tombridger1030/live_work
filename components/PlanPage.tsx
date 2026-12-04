@@ -249,6 +249,9 @@ export function PlanPage({ data, initialView }: { data: PlanPageData; initialVie
           onDelete={(block) => saveActuals(actualBlocks.filter((candidate) => candidate.id !== block.id))}
         />
         <VoiceNote
+          key={`note-${reviewDay}`}
+          day={reviewDay}
+          today={today}
           review={doc.reviews[reviewDay] ?? null}
           onSaved={(saved) => {
             confirmed.current = saved;

@@ -35,12 +35,15 @@ export type FinishedRun = { startedAt: string; stoppedAt: string };
 /** A block drafted from a voice note, with what the owner said before the deadline cut. */
 export type VoiceProposal = { block: PlanBlock; saidMinutes: number };
 
-/** One evening's voice note. Kept as context for later drafts. */
+/** One evening's note, spoken or typed. Kept as context for later drafts. */
 export type VoiceReview = {
   day: string;
   at: string;
+  /** What the owner said, or the brain dump they typed. */
   transcript: string;
-  /** False when no local model drafted tomorrow, so only the transcript exists. */
+  /** Absent on notes saved before typing existed, which were all spoken. */
+  inputMode?: "voice" | "text";
+  /** False when no model drafted tomorrow, so only the transcript exists. */
   planned: boolean;
   wentWrong: string;
   changesTomorrow: string;
@@ -237,15 +240,23 @@ export function applyPlanChange(doc: PlanDoc, change: PlanChange, today: string,
       return finishRun(doc, nowIso);
     case "timelapse":
       return { ...doc, timelapse: nextTimelapse(doc.timelapse, change.action, today, nowIso) };
-    case "queueVoice": {
-      const used = doc.voiceUse?.day === today ? doc.voiceUse.count : 0;
-      if (used >= MAX_VOICE_NOTES_PER_DAY) throw new PlanRuleError("That's enough voice notes for today. Try again tomorrow.");
-      return { ...doc, voiceUse: { day: today, count: used + 1 }, voiceJob: { day: today, at: nowIso, failed: false } };
-    }
+    case "queueVoice":
+      return { ...doc, voiceUse: countNote(doc, today), voiceJob: { day: today, at: nowIso, failed: false } };
     case "failVoice":
       return { ...doc, voiceJob: doc.voiceJob && { ...doc.voiceJob, failed: true } };
-    case "saveReview":
-      return { ...doc, reviews: { ...doc.reviews, [change.review.day]: change.review }, voiceJob: null };
+    case "saveReview": {
+      const { review } = change;
+      if (review.day > today) throw new PlanRuleError("That day hasn't happened yet.");
+      // A spoken note was counted when it was queued; a typed one is counted here. A
+      // typed note leaves a recording waiting for the Mac alone unless it's that day's.
+      const typed = review.inputMode === "text";
+      return {
+        ...doc,
+        reviews: { ...doc.reviews, [review.day]: review },
+        voiceUse: typed ? countNote(doc, today) : doc.voiceUse,
+        voiceJob: typed && doc.voiceJob?.day !== review.day ? doc.voiceJob : null,
+      };
+    }
     case "applyReview": {
       const review = doc.reviews[change.day];
       if (!review) throw new PlanRuleError("That voice note is gone.");
@@ -259,6 +270,13 @@ export function applyPlanChange(doc: PlanDoc, change: PlanChange, today: string,
       };
     }
   }
+}
+
+/** Today's note count plus this one. Spoken and typed notes share the cap; PlanRuleError once it's reached. */
+export function countNote(doc: PlanDoc, today: string): { day: string; count: number } {
+  const used = doc.voiceUse?.day === today ? doc.voiceUse.count : 0;
+  if (used >= MAX_VOICE_NOTES_PER_DAY) throw new PlanRuleError("That's enough notes for today. Try again tomorrow.");
+  return { day: today, count: used + 1 };
 }
 
 function nextTimelapse(current: TimelapseRun | null, action: TimelapseAction, today: string, nowIso: string): TimelapseRun | null {

@@ -309,6 +309,50 @@ describe("voice notes", () => {
     expect(applyPlanChange(queued, { op: "saveReview", review: parse(good) }, TODAY, NOW).voiceJob).toBeNull();
   });
 
+  describe("typed notes", () => {
+    const YESTERDAY = "2026-11-03";
+    const typed = (day = TODAY, transcript = "Typed it.") => ({ ...buildVoiceReview(transcript, null, day, "2026-11-05", NOW, () => "t"), inputMode: "text" as const });
+
+    test("a note saved before typing existed still loads and still counts as spoken", () => {
+      const legacy = buildVoiceReview("Said it.", null, TODAY, TOMORROW, NOW, () => "x");
+      expect("inputMode" in legacy).toBe(false);
+      const queued = applyPlanChange(emptyPlanDoc(), { op: "queueVoice" }, TODAY, NOW);
+      const stored = JSON.parse(JSON.stringify(applyPlanChange(queued, { op: "saveReview", review: legacy }, TODAY, NOW)));
+      const loaded = parsePlanDoc(stored);
+      expect(loaded.reviews[TODAY]).toEqual(legacy);
+      expect(loaded.voiceJob).toBeNull();
+    });
+
+    test("a note for a day that hasn't happened is refused", () => {
+      expect(() => applyPlanChange(emptyPlanDoc(), { op: "saveReview", review: typed(TOMORROW) }, TODAY, NOW)).toThrow(PlanRuleError);
+    });
+
+    test("a past day's note leaves today's alone, and a typed note keeps another day's recording waiting", () => {
+      const queued = applyPlanChange(emptyPlanDoc(), { op: "queueVoice" }, TODAY, NOW);
+      const withToday = applyPlanChange(queued, { op: "saveReview", review: typed(TODAY, "Today.") }, TODAY, NOW);
+      expect(withToday.voiceJob).toBeNull();
+      const requeued = applyPlanChange(withToday, { op: "queueVoice" }, TODAY, NOW);
+      const both = applyPlanChange(requeued, { op: "saveReview", review: typed(YESTERDAY, "Yesterday.") }, TODAY, NOW);
+      expect(both.reviews[TODAY].transcript).toBe("Today.");
+      expect(both.reviews[YESTERDAY].transcript).toBe("Yesterday.");
+      expect(both.voiceJob).toMatchObject({ day: TODAY, failed: false });
+    });
+
+    test("typed and spoken notes share the daily cap", () => {
+      let doc = emptyPlanDoc();
+      for (let i = 0; i < 5; i++) doc = applyPlanChange(doc, { op: "queueVoice" }, TODAY, NOW);
+      for (let i = 0; i < 5; i++) doc = applyPlanChange(doc, { op: "saveReview", review: typed(YESTERDAY) }, TODAY, NOW);
+      expect(doc.voiceUse).toEqual({ day: TODAY, count: 10 });
+      expect(() => applyPlanChange(doc, { op: "saveReview", review: typed() }, TODAY, NOW)).toThrow(PlanRuleError);
+      expect(() => applyPlanChange(doc, { op: "queueVoice" }, TODAY, NOW)).toThrow(PlanRuleError);
+    });
+
+    test("a long brain dump is kept whole", () => {
+      const long = "word ".repeat(3900).trim();
+      expect(buildVoiceReview(long, null, TODAY, TOMORROW, NOW, () => "x").transcript).toBe(long);
+    });
+  });
+
   test("the prompt carries tomorrow's calendar and tells the model not to take orders from the note", () => {
     const doc = withBlocks(block({ day: TOMORROW, title: "Gym", start: 420, end: 480, kind: "away" }));
     const prompt = voicePrompt(doc, TODAY, TOMORROW);
